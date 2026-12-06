@@ -300,7 +300,6 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
     let mut scale_x = 1.0f32;
     let mut shown_fps = 0u32;
 
-    let mut captured = 0u32;
     let mut presented = 0u32;
     let mut window_start = Instant::now();
     shared.stats.lock().unwrap().state = "scaling".into();
@@ -347,7 +346,6 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
         let wait = Duration::from_millis(if show { 4 } else { 100 });
         let mut redraw = false;
         if let Some(frame) = capture.next_frame(wait)? {
-            captured += 1;
             if show {
                 let crop = apply_user_crop(
                     crop_rect(client, win::frame_bounds(game), frame.width, frame.height),
@@ -412,7 +410,7 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
         if elapsed >= Duration::from_millis(500) {
             let secs = elapsed.as_secs_f32();
             let mut stats = shared.stats.lock().unwrap();
-            stats.capture_fps = captured as f32 / secs;
+            stats.capture_fps = capture.take_arrived() as f32 / secs;
             stats.present_fps = presented as f32 / secs;
             // The on-screen counter shows the game's real frame rate.
             shown_fps = stats.capture_fps.round() as u32;
@@ -422,7 +420,6 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
                 "paused"
             }
             .into();
-            captured = 0;
             presented = 0;
             window_start = Instant::now();
         }

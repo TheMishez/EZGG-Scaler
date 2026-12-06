@@ -3,6 +3,7 @@
 //! Frames arrive on a WinRT thread-pool thread; we only flip a flag + wake the render
 //! thread, which then pulls the newest frame. All D3D work stays on the render thread.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -30,6 +31,7 @@ pub struct Capture {
     session: GraphicsCaptureSession,
     pool_size: SizeInt32,
     signal: Signal,
+    arrived: Arc<AtomicU32>,
 }
 
 pub struct Frame {
@@ -62,6 +64,8 @@ impl Capture {
 
         let signal: Signal = Arc::new((Mutex::new(false), Condvar::new()));
         let sig = signal.clone();
+        let arrived = Arc::new(AtomicU32::new(0));
+        let arrived_cb = arrived.clone();
         pool.FrameArrived(
             &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
                 let (lock, cvar) = &*sig;
@@ -87,7 +91,14 @@ impl Capture {
             session,
             pool_size: size,
             signal,
+            arrived,
         })
+    }
+
+    /// Frames the game delivered since the last call (true game FPS, including frames
+    /// we skipped because a newer one was already waiting).
+    pub fn take_arrived(&self) -> u32 {
+        self.arrived.swap(0, Ordering::Relaxed)
     }
 
     /// Wait up to `timeout` for the game to deliver a new frame, then return the newest one

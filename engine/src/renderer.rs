@@ -311,23 +311,34 @@ impl Renderer {
             );
             ctx.PSSetConstantBuffers(0, Some(&[Some(self.cbuf.clone())]));
 
-            // Pass 1: scale.
-            self.set_params(Params {
-                src_size: [src_w as f32, src_h as f32],
-                dst_size: [dw as f32, dh as f32],
-                dst_offset: [0.0, 0.0],
-                rcas_stops: 0.0,
-                _pad: 0.0,
-            });
-            ctx.OMSetRenderTargets(Some(&[Some(mid_rtv)]), None);
-            ctx.RSSetViewports(Some(&[viewport(0.0, 0.0, dw as f32, dh as f32)]));
-            ctx.PSSetShader(&self.ps[scaler_ps], None);
-            ctx.PSSetShaderResources(0, Some(&[Some(src_srv)]));
-            ctx.Draw(3, 0);
-            ctx.PSSetShaderResources(0, Some(&[None]));
-
-            // Pass 2: sharpen / copy into the letterboxed back buffer.
             let black = [0.0f32, 0.0, 0.0, 1.0];
+            if final_ps == "PS_Copy" {
+                // No sharpening: scale straight into the back buffer (one pass, less GPU time).
+                ctx.ClearRenderTargetView(backbuffer, &black);
+                self.set_params(Params {
+                    src_size: [src_w as f32, src_h as f32],
+                    dst_size: [dw as f32, dh as f32],
+                    dst_offset: [dst.x as f32, dst.y as f32],
+                    rcas_stops: 0.0,
+                    _pad: 0.0,
+                });
+                ctx.OMSetRenderTargets(Some(&[Some(backbuffer.clone())]), None);
+                ctx.RSSetViewports(Some(&[viewport(
+                    dst.x as f32,
+                    dst.y as f32,
+                    dw as f32,
+                    dh as f32,
+                )]));
+                ctx.PSSetShader(&self.ps[scaler_ps], None);
+                ctx.PSSetShaderResources(0, Some(&[Some(src_srv)]));
+                ctx.Draw(3, 0);
+                ctx.PSSetShaderResources(0, Some(&[None]));
+                ctx.OMSetRenderTargets(None, None);
+                return Ok(dst);
+            }
+
+            // Pass 1: scale.
+            // Pass 2: sharpen into the letterboxed back buffer.
             ctx.ClearRenderTargetView(backbuffer, &black);
             self.set_params(Params {
                 src_size: [dw as f32, dh as f32],
