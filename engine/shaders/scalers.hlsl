@@ -159,8 +159,8 @@ float4 PS_Fps(VSOut i) : SV_Target
     uint bit = 14 - ((uint)y * 3 + col);
     bool on = (DIGITS[glyph] >> bit) & 1;
     // dstOffset.x selects the colour: 0 = EZGG yellow, 1 = EZGG grey.
-    float3 col = dstOffset.x > 0.5 ? float3(0.686, 0.686, 0.686) : float3(0.996, 0.808, 0.071);
-    return on ? float4(col * uiScale, 1.0) : bg;
+    float3 tint = dstOffset.x > 0.5 ? float3(0.686, 0.686, 0.686) : float3(0.996, 0.808, 0.071);
+    return on ? float4(tint * uiScale, 1.0) : bg;
 }
 
 // Frame-time graph. t0 = Count x 1 R32 texture of frame times (ms), oldest first.
