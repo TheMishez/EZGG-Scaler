@@ -242,3 +242,70 @@ pub fn monitor_rect(hwnd: HWND) -> Rect {
         }
     }
 }
+
+/// A monitor the overlay can be shown on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DisplayInfo {
+    pub index: i32,
+    pub name: String,
+    pub width: i32,
+    pub height: i32,
+    pub primary: bool,
+    #[serde(skip)]
+    pub rect: Rect,
+}
+
+unsafe extern "system" fn monitor_proc(
+    mon: windows::Win32::Graphics::Gdi::HMONITOR,
+    _hdc: windows::Win32::Graphics::Gdi::HDC,
+    _rc: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    use windows::Win32::Graphics::Gdi::MONITORINFOEXW;
+    let list = &mut *(lparam.0 as *mut Vec<DisplayInfo>);
+    let mut mi = MONITORINFOEXW::default();
+    mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(mon, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
+        let r = mi.monitorInfo.rcMonitor;
+        let dev_len = mi
+            .szDevice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(mi.szDevice.len());
+        let device = String::from_utf16_lossy(&mi.szDevice[..dev_len]);
+        let rect = Rect {
+            x: r.left,
+            y: r.top,
+            w: r.right - r.left,
+            h: r.bottom - r.top,
+        };
+        let index = list.len() as i32;
+        list.push(DisplayInfo {
+            index,
+            name: format!(
+                "Display {} ({})",
+                index + 1,
+                device.trim_start_matches("\\\\.\\")
+            ),
+            width: rect.w,
+            height: rect.h,
+            primary: mi.monitorInfo.dwFlags & 1 != 0,
+            rect,
+        });
+    }
+    TRUE
+}
+
+/// All connected monitors, in Windows enumeration order.
+pub fn list_displays() -> Vec<DisplayInfo> {
+    let mut list: Vec<DisplayInfo> = Vec::new();
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::EnumDisplayMonitors(
+            windows::Win32::Graphics::Gdi::HDC::default(),
+            None,
+            Some(monitor_proc),
+            LPARAM(&mut list as *mut Vec<DisplayInfo> as isize),
+        );
+    }
+    list
+}

@@ -28,12 +28,14 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Magnification::{MagInitialize, MagShowSystemCursor, MagUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::{
-    ClipCursor, GetForegroundWindow, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    ClipCursor, GetForegroundWindow, SetForegroundWindow, ShowWindow, SystemParametersInfoW,
+    SPI_GETMOUSESPEED, SPI_SETMOUSESPEED, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 pub use hotkey::spawn_hotkey;
-pub use settings::{FitMode, ScalerKind, Settings, Stats};
-pub use win::{foreground_window, list_windows, WindowInfo};
+pub use renderer::{list_gpus, GpuInfo};
+pub use settings::{Crop, FitMode, ScaleMode, ScalerKind, Settings, Stats, SyncMode};
+pub use win::{foreground_window, list_displays, list_windows, DisplayInfo, WindowInfo};
 
 use capture::Capture;
 use cursor::CursorTracker;
@@ -144,11 +146,12 @@ impl Drop for Engine {
     }
 }
 
-/// Restores the mouse (unclipped, visible) no matter how the session ends.
+/// Restores the mouse (unclipped, visible, original speed) no matter how the session ends.
 struct CursorGuard {
     clipped: bool,
     hidden: bool,
     mag_ready: bool,
+    original_speed: Option<u32>,
 }
 
 impl CursorGuard {
@@ -157,10 +160,12 @@ impl CursorGuard {
             clipped: false,
             hidden: false,
             mag_ready: false,
+            original_speed: None,
         }
     }
 
-    fn update(&mut self, clip: Option<Rect>, hide: bool) {
+    /// `speed_scale` < 1 slows the pointer (e.g. 0.5 at 2x scaling). None = normal speed.
+    fn update(&mut self, clip: Option<Rect>, hide: bool, speed_scale: Option<f32>) {
         unsafe {
             match clip {
                 Some(r) => {
@@ -183,13 +188,47 @@ impl CursorGuard {
                 }
                 self.hidden = hide;
             }
+            match speed_scale {
+                Some(k) => {
+                    if self.original_speed.is_none() {
+                        let mut speed: u32 = 10;
+                        if SystemParametersInfoW(
+                            SPI_GETMOUSESPEED,
+                            0,
+                            Some(&mut speed as *mut u32 as *mut std::ffi::c_void),
+                            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                        )
+                        .is_ok()
+                        {
+                            self.original_speed = Some(speed);
+                            let new = ((speed as f32 * k).round() as u32).clamp(1, 20);
+                            set_mouse_speed(new);
+                        }
+                    }
+                }
+                None => {
+                    if let Some(orig) = self.original_speed.take() {
+                        set_mouse_speed(orig);
+                    }
+                }
+            }
         }
     }
 }
 
+/// Session-only change (not written to the registry), so a crash can't make it permanent.
+unsafe fn set_mouse_speed(speed: u32) {
+    let _ = SystemParametersInfoW(
+        SPI_SETMOUSESPEED,
+        0,
+        Some(speed as usize as *mut std::ffi::c_void),
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+    );
+}
+
 impl Drop for CursorGuard {
     fn drop(&mut self) {
-        self.update(None, false);
+        self.update(None, false, None);
         if self.mag_ready {
             unsafe {
                 let _ = MagUninitialize();
@@ -235,22 +274,31 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
         let _ = SetForegroundWindow(game);
     }
 
-    let (device, ctx) = create_device()?;
-    if let Ok(d1) = device.cast::<IDXGIDevice1>() {
-        unsafe {
-            let _ = d1.SetMaximumFrameLatency(1);
-        }
-    }
+    let mut settings = shared.settings.lock().unwrap().clone();
+    let (device, ctx, gpu_name) = create_device(settings.gpu)?;
+    shared.stats.lock().unwrap().gpu_name = gpu_name;
+    let dxgi1 = device.cast::<IDXGIDevice1>().ok();
+    let mut latency = 0u32;
+
     let mut renderer = Renderer::new(&device, &ctx)?;
-    let mon = win::monitor_rect(game);
+    let mon = if settings.output_display >= 0 {
+        win::list_displays()
+            .into_iter()
+            .nth(settings.output_display as usize)
+            .map(|d| d.rect)
+            .unwrap_or_else(|| win::monitor_rect(game))
+    } else {
+        win::monitor_rect(game)
+    };
     let mut overlay = Overlay::new(&device, mon)?;
 
-    let mut settings = shared.settings.lock().unwrap().clone();
     // We draw the cursor ourselves, so WGC must never bake it into the frame.
     let mut capture = Capture::new(&device, game, false)?;
     let mut cursor = CursorGuard::new();
     let mut tracker = CursorTracker::default();
     let mut last_cursor: Option<(i32, i32)> = None;
+    let mut scale_x = 1.0f32;
+    let mut shown_fps = 0u32;
 
     let mut captured = 0u32;
     let mut presented = 0u32;
@@ -262,8 +310,17 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
         if !win::is_window(game) {
             break; // game closed
         }
-
         settings = shared.settings.lock().unwrap().clone();
+
+        let want_latency = settings.max_frame_latency.clamp(1, 16);
+        if want_latency != latency {
+            if let Some(d1) = &dxgi1 {
+                unsafe {
+                    let _ = d1.SetMaximumFrameLatency(want_latency);
+                }
+            }
+            latency = want_latency;
+        }
 
         let fg = unsafe { GetForegroundWindow() };
         let focused = fg == game || fg == overlay.hwnd;
@@ -271,13 +328,19 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
         overlay.set_visible(show);
 
         let client = win::client_rect_screen(game);
+        let active = show && focused;
         cursor.update(
-            if show && focused && settings.clip_cursor {
+            if active && settings.clip_cursor {
                 client
             } else {
                 None
             },
-            show && focused && settings.capture_cursor,
+            active,
+            if active && settings.adjust_cursor_speed && scale_x > 1.01 {
+                Some(1.0 / scale_x)
+            } else {
+                None
+            },
         );
 
         // Short wait so cursor movement stays smooth even when the game image is static.
@@ -286,7 +349,10 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
         if let Some(frame) = capture.next_frame(wait)? {
             captured += 1;
             if show {
-                let crop = crop_rect(client, win::frame_bounds(game), frame.width, frame.height);
+                let crop = apply_user_crop(
+                    crop_rect(client, win::frame_bounds(game), frame.width, frame.height),
+                    &settings.crop,
+                );
                 renderer.upload(&frame.texture, crop)?;
                 redraw = true;
                 let mut stats = shared.stats.lock().unwrap();
@@ -296,7 +362,7 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
             drop(frame); // hand the buffer back to the capture pool ASAP
         }
 
-        let draw_cursor = show && focused && settings.capture_cursor;
+        let draw_cursor = active && !settings.hide_cursor;
         let cursor_now = if draw_cursor {
             tracker
                 .current(&device)
@@ -311,17 +377,29 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
 
         if redraw && renderer.has_frame() {
             let dst = renderer.render(overlay.rtv(), mon.w as u32, mon.h as u32, &settings)?;
+            if let Some(c) = client {
+                scale_x = dst.w as f32 / c.w.max(1) as f32;
+            }
             if let (Some((pt, w, h, hx, hy, srv)), Some(c)) = (cursor_now.as_ref(), client) {
                 // Map the real cursor (over the small game window) into the scaled image.
                 let rx = (pt.x - c.x) as f32 / c.w.max(1) as f32;
                 let ry = (pt.y - c.y) as f32 / c.h.max(1) as f32;
                 if (0.0..=1.0).contains(&rx) && (0.0..=1.0).contains(&ry) {
-                    let x = dst.x + (rx * dst.w as f32) as i32 - hx;
-                    let y = dst.y + (ry * dst.h as f32) as i32 - hy;
-                    renderer.draw_cursor(overlay.rtv(), x, y, *w, *h, srv);
+                    let k = if settings.scale_cursor {
+                        scale_x.max(1.0)
+                    } else {
+                        1.0
+                    };
+                    let x = dst.x + (rx * dst.w as f32) as i32 - (*hx as f32 * k) as i32;
+                    let y = dst.y + (ry * dst.h as f32) as i32 - (*hy as f32 * k) as i32;
+                    let (cw, ch) = ((*w as f32 * k) as i32, (*h as f32 * k) as i32);
+                    renderer.draw_cursor(overlay.rtv(), x, y, cw, ch, srv);
                 }
             }
-            overlay.present(settings.vsync)?;
+            if settings.draw_fps {
+                renderer.draw_fps(overlay.rtv(), shown_fps);
+            }
+            overlay.present(settings.sync_mode)?;
             presented += 1;
             last_cursor = cursor_key;
 
@@ -336,6 +414,8 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
             let mut stats = shared.stats.lock().unwrap();
             stats.capture_fps = captured as f32 / secs;
             stats.present_fps = presented as f32 / secs;
+            // The on-screen counter shows the game's real frame rate.
+            shown_fps = stats.capture_fps.round() as u32;
             stats.state = if overlay.is_visible() {
                 "scaling"
             } else {
@@ -348,6 +428,22 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Trim the user's crop margins off a source rectangle (keeps at least 16x16).
+fn apply_user_crop(r: Rect, c: &settings::Crop) -> Rect {
+    let (l, t, rr, b) = (c.left as i32, c.top as i32, c.right as i32, c.bottom as i32);
+    let w = r.w - l - rr;
+    let h = r.h - t - b;
+    if w < 16 || h < 16 {
+        return r;
+    }
+    Rect {
+        x: r.x + l,
+        y: r.y + t,
+        w,
+        h,
+    }
 }
 
 /// Work out which part of the captured window frame is the game's client area.

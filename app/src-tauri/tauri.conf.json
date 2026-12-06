@@ -12,10 +12,10 @@
       {
         "label": "main",
         "title": "EZGG Scaler",
-        "width": 1040,
-        "height": 720,
-        "minWidth": 860,
-        "minHeight": 600,
+        "width": 1320,
+        "height": 860,
+        "minWidth": 1100,
+        "minHeight": 680,
         "resizable": true,
         "center": true
       }

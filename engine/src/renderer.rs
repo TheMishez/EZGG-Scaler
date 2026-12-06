@@ -8,15 +8,19 @@ use std::ffi::c_void;
 use windows::core::Result;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
-    D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0,
-    D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN,
+    D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
 };
 
-use crate::settings::{FitMode, ScalerKind, Settings};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
+};
+
+use crate::settings::{FitMode, ScaleMode, ScalerKind, Settings};
 use crate::shaders::{self, Source, PIXEL_SHADERS};
 use crate::win::Rect;
 
@@ -38,29 +42,96 @@ struct Target {
     h: u32,
 }
 
-pub fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+/// A graphics card the scaler can run on.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct GpuInfo {
+    pub index: i32,
+    pub name: String,
+}
+
+fn hardware_adapters() -> Vec<(IDXGIAdapter1, String)> {
+    let mut out = Vec::new();
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+        return out;
+    };
+    let mut i = 0;
+    while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
+        i += 1;
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+            continue;
+        };
+        if desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+            continue;
+        }
+        let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(128);
+        out.push((adapter, String::from_utf16_lossy(&desc.Description[..len])));
+    }
+    out
+}
+
+/// Hardware GPUs (software renderers excluded), in Windows' preference order.
+pub fn list_gpus() -> Vec<GpuInfo> {
+    hardware_adapters()
+        .into_iter()
+        .enumerate()
+        .map(|(i, (_, name))| GpuInfo {
+            index: i as i32,
+            name,
+        })
+        .collect()
+}
+
+/// Create the D3D11 device on the chosen GPU (-1 = Windows default). Returns the GPU name.
+pub fn create_device(gpu: i32) -> Result<(ID3D11Device, ID3D11DeviceContext, String)> {
     let levels = [
         D3D_FEATURE_LEVEL_11_1,
         D3D_FEATURE_LEVEL_11_0,
         D3D_FEATURE_LEVEL_10_1,
         D3D_FEATURE_LEVEL_10_0,
     ];
+    let mut adapters = hardware_adapters();
+    let chosen = if gpu >= 0 && (gpu as usize) < adapters.len() {
+        Some(adapters.swap_remove(gpu as usize))
+    } else {
+        None
+    };
+    let default_name = adapters.first().map(|(_, n)| n.clone()).unwrap_or_default();
+
     let mut device = None;
     let mut ctx = None;
-    unsafe {
-        D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            Some(&levels),
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut ctx),
-        )?;
-    }
-    Ok((device.unwrap(), ctx.unwrap()))
+    let name = unsafe {
+        match &chosen {
+            Some((adapter, name)) => {
+                D3D11CreateDevice(
+                    adapter,
+                    D3D_DRIVER_TYPE_UNKNOWN,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut ctx),
+                )?;
+                name.clone()
+            }
+            None => {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut ctx),
+                )?;
+                default_name
+            }
+        }
+    };
+    Ok((device.unwrap(), ctx.unwrap(), name))
 }
 
 pub struct Renderer {
@@ -133,20 +204,27 @@ impl Renderer {
     /// Where the scaled image lands on the monitor (relative to the monitor's top-left).
     pub fn dest_rect(settings: &Settings, src_w: u32, src_h: u32, mon_w: u32, mon_h: u32) -> Rect {
         let (sw, sh, mw, mh) = (src_w as f64, src_h as f64, mon_w as f64, mon_h as f64);
-        let (w, h) = if settings.scaler == ScalerKind::Integer {
-            let k = (mw / sw).min(mh / sh).floor().max(1.0);
+        let fit = (mw / sw).min(mh / sh);
+        let (w, h) = if settings.scaler == ScalerKind::Off {
+            let k = fit.min(1.0); // only shrink if it can't fit
+            (sw * k, sh * k)
+        } else if settings.scaler == ScalerKind::Integer {
+            let k = match settings.scale_mode {
+                ScaleMode::Custom => (settings.custom_factor as f64).round().max(1.0),
+                ScaleMode::Auto => fit.floor().max(1.0),
+            };
+            (sw * k, sh * k)
+        } else if settings.scale_mode == ScaleMode::Custom {
+            let k = (settings.custom_factor as f64).clamp(0.25, 10.0).min(fit);
             (sw * k, sh * k)
         } else {
             match settings.fit {
                 FitMode::Stretch => (mw, mh),
-                FitMode::AspectRatio => {
-                    let k = (mw / sw).min(mh / sh);
-                    ((sw * k).round(), (sh * k).round())
-                }
+                FitMode::AspectRatio => (sw * fit, sh * fit),
             }
         };
-        let w = (w as i32).clamp(1, mon_w as i32);
-        let h = (h as i32).clamp(1, mon_h as i32);
+        let w = (w.round() as i32).clamp(1, mon_w as i32);
+        let h = (h.round() as i32).clamp(1, mon_h as i32);
         Rect {
             x: (mon_w as i32 - w) / 2,
             y: (mon_h as i32 - h) / 2,
@@ -217,7 +295,7 @@ impl Renderer {
             ScalerKind::Bicubic => "PS_Bicubic",
             ScalerKind::Bilinear => "PS_Bilinear",
             ScalerKind::SharpBilinear => "PS_SharpBilinear",
-            ScalerKind::Integer | ScalerKind::Nearest => "PS_Nearest",
+            ScalerKind::Integer | ScalerKind::Nearest | ScalerKind::Off => "PS_Nearest",
         };
         let sharp = settings.sharpness.clamp(0.0, 1.0);
         let final_ps = if sharp > 0.001 { "PS_Rcas" } else { "PS_Copy" };
@@ -306,6 +384,37 @@ impl Renderer {
             ctx.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
             ctx.Draw(3, 0);
             ctx.PSSetShaderResources(0, Some(&[None]));
+            ctx.OMSetBlendState(None, None, 0xffff_ffff);
+            ctx.OMSetRenderTargets(None, None);
+        }
+    }
+
+    /// Small FPS counter box in the top-left corner of the back buffer.
+    pub fn draw_fps(&self, backbuffer: &ID3D11RenderTargetView, fps: u32) {
+        let fps = fps.min(9999);
+        let digits = fps.max(1).ilog10() + 1;
+        // Box is (4 * digits + 1) x 7 cells, each cell 4x4 pixels.
+        let cell = 4.0;
+        let w = (4 * digits + 1) as f32 * cell;
+        let h = 7.0 * cell;
+        let ctx = &self.ctx;
+        unsafe {
+            self.set_params(Params {
+                src_size: [fps as f32, digits as f32],
+                dst_size: [w, h],
+                dst_offset: [12.0, 12.0],
+                rcas_stops: 0.0,
+                _pad: 0.0,
+            });
+            ctx.IASetInputLayout(None);
+            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.VSSetShader(&self.vs, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cbuf.clone())]));
+            ctx.OMSetRenderTargets(Some(&[Some(backbuffer.clone())]), None);
+            ctx.OMSetBlendState(&self.blend, None, 0xffff_ffff);
+            ctx.RSSetViewports(Some(&[viewport(12.0, 12.0, w, h)]));
+            ctx.PSSetShader(&self.ps["PS_Fps"], None);
+            ctx.Draw(3, 0);
             ctx.OMSetBlendState(None, None, 0xffff_ffff);
             ctx.OMSetRenderTargets(None, None);
         }

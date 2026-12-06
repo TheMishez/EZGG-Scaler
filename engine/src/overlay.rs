@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
+use crate::settings::SyncMode;
 use crate::win::Rect;
 
 const MA_NOACTIVATE: isize = 3;
@@ -162,13 +163,13 @@ impl Overlay {
         self.rtv.as_ref().expect("render target")
     }
 
-    pub fn present(&self, vsync: bool) -> Result<()> {
-        let (interval, flags) = if vsync {
-            (1, DXGI_PRESENT(0))
-        } else if self.tearing {
-            (0, DXGI_PRESENT_ALLOW_TEARING)
-        } else {
-            (0, DXGI_PRESENT(0))
+    pub fn present(&self, sync: SyncMode) -> Result<()> {
+        let (interval, flags) = match sync {
+            SyncMode::Off if self.tearing => (0, DXGI_PRESENT_ALLOW_TEARING),
+            SyncMode::Off | SyncMode::Default => (0, DXGI_PRESENT(0)),
+            SyncMode::Vsync => (1, DXGI_PRESENT(0)),
+            SyncMode::VsyncHalf => (2, DXGI_PRESENT(0)),
+            SyncMode::VsyncThird => (3, DXGI_PRESENT(0)),
         };
         unsafe { self.swapchain.Present(interval, flags).ok() }
     }

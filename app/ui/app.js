@@ -4,11 +4,27 @@ const $ = (id) => document.getElementById(id);
 
 let config = { default: {}, profiles: {} };
 let windows = [];
-let selected = null;      // { hwnd, title, exe }
-let current = null;       // settings currently shown in the form
+let selected = null; // { hwnd, title, exe }
 let running = false;
 
-const TOGGLES = ["capture_cursor", "clip_cursor", "hide_when_unfocused", "vsync"];
+const TOGGLES = [
+  "clip_cursor", "adjust_cursor_speed", "hide_cursor", "scale_cursor",
+  "draw_fps", "hide_when_unfocused",
+];
+const SELECTS = ["scaler", "scale_mode", "fit", "sync_mode"];
+const CROP = ["left", "top", "right", "bottom"];
+
+const SCALER_HINTS = {
+  off: "No upscaling: the game is shown at its real size in the middle of the screen.",
+  fsr1: "AMD FidelityFX Super Resolution 1. Best all-round choice for 3D games.",
+  lanczos: "Very sharp, with anti-ringing. Great for 2D games and text-heavy UI.",
+  bicubic: "Smooth and clean, softer than Lanczos.",
+  bilinear: "Soft and cheap. Mostly useful as a baseline.",
+  sharp_bilinear: "Crisp pixel art at any size, without uneven pixel widths.",
+  integer: "Perfect pixel art using whole-number scale factors only.",
+  nearest: "Blocky pixels at any size.",
+};
+
 const STATE_TEXT = {
   idle: "Idle",
   waiting: "Starting…",
@@ -24,48 +40,76 @@ function settingsFor(exe) {
 }
 
 function fillForm(s) {
-  current = s;
-  $("scaler").value = s.scaler;
-  document.querySelectorAll("#fit button").forEach((b) =>
-    b.classList.toggle("on", b.dataset.value === s.fit));
-  $("fit").style.opacity = s.scaler === "integer" ? 0.45 : 1;
-  $("sharpness").value = Math.round(s.sharpness * 100);
-  $("sharpVal").textContent = s.sharpness > 0 ? `${Math.round(s.sharpness * 100)}%` : "off";
+  SELECTS.forEach((k) => ($(k).value = s[k]));
   TOGGLES.forEach((k) => ($(k).checked = !!s[k]));
+  CROP.forEach((k) => ($("crop_" + k).value = (s.crop && s.crop[k]) || 0));
+  $("custom_factor").value = s.custom_factor;
+  $("max_frame_latency").value = s.max_frame_latency;
   $("delay_secs").value = s.delay_secs;
+  $("sharpness").value = Math.round(s.sharpness * 100);
+  $("gpu").value = String(s.gpu);
+  $("output_display").value = String(s.output_display);
+  updateDynamic(s);
 }
 
+function updateDynamic(s) {
+  $("sharpVal").textContent = s.sharpness > 0 ? `${Math.round(s.sharpness * 100)}%` : "off";
+  $("scalerHint").textContent = SCALER_HINTS[s.scaler] || "";
+  const custom = s.scale_mode === "custom";
+  $("fitRow").style.display = custom || s.scaler === "integer" || s.scaler === "off" ? "none" : "";
+  $("factorRow").style.display = custom && s.scaler !== "off" ? "" : "none";
+}
+
+const num = (id, min, max, fallback) => {
+  const v = Number($(id).value);
+  return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+};
+
 function readForm() {
-  const fitBtn = document.querySelector("#fit button.on");
-  return {
-    scaler: $("scaler").value,
-    fit: fitBtn ? fitBtn.dataset.value : "aspect_ratio",
-    sharpness: Number($("sharpness").value) / 100,
-    capture_cursor: $("capture_cursor").checked,
-    clip_cursor: $("clip_cursor").checked,
-    hide_when_unfocused: $("hide_when_unfocused").checked,
-    vsync: $("vsync").checked,
-    delay_secs: Math.max(0, Math.min(30, Number($("delay_secs").value) || 0)),
-  };
+  const s = {};
+  SELECTS.forEach((k) => (s[k] = $(k).value));
+  TOGGLES.forEach((k) => (s[k] = $(k).checked));
+  s.crop = {};
+  CROP.forEach((k) => (s.crop[k] = Math.floor(num("crop_" + k, 0, 4000, 0))));
+  s.custom_factor = num("custom_factor", 0.25, 10, 2);
+  s.max_frame_latency = Math.floor(num("max_frame_latency", 1, 16, 1));
+  s.delay_secs = Math.floor(num("delay_secs", 0, 30, 0));
+  s.sharpness = Number($("sharpness").value) / 100;
+  s.gpu = Number($("gpu").value);
+  s.output_display = Number($("output_display").value);
+  return s;
 }
 
 function onFormChange() {
-  fillForm(readForm());
-  if (running) invoke("apply_live", { settings: current });
+  const s = readForm();
+  updateDynamic(s);
+  if (running) invoke("apply_live", { settings: s });
 }
 
 function updateProfileBadge() {
   const badge = $("profileBadge");
   const exe = selected?.exe;
-  if (exe && config.profiles[exe]) {
-    badge.textContent = `Profile: ${exe}`;
-    badge.classList.add("active");
-  } else {
-    badge.textContent = "Default settings";
-    badge.classList.remove("active");
-  }
+  const has = exe && config.profiles[exe];
+  badge.textContent = has ? `Profile: ${exe}` : "Default settings";
+  badge.classList.toggle("active", !!has);
   $("saveProfileBtn").disabled = !exe;
   $("saveProfileBtn").textContent = exe ? `Save for ${exe}` : "Save for this game";
+}
+
+// ---------- hardware lists ----------
+function escapeHtml(t) {
+  return String(t).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+async function loadHardware() {
+  const [gpus, displays] = await Promise.all([invoke("list_gpus"), invoke("list_displays")]);
+  $("gpu").innerHTML = `<option value="-1">Auto</option>` +
+    gpus.map((g) => `<option value="${g.index}">${escapeHtml(g.name)}</option>`).join("");
+  $("output_display").innerHTML = `<option value="-1">Auto (game's display)</option>` +
+    displays.map((d) =>
+      `<option value="${d.index}">${escapeHtml(d.name)} – ${d.width}×${d.height}${d.primary ? " (main)" : ""}</option>`
+    ).join("");
 }
 
 // ---------- windows ----------
@@ -119,7 +163,7 @@ function renderProfiles() {
   for (const exe of names) {
     const li = document.createElement("li");
     const name = document.createElement("span");
-    name.textContent = `${exe} — ${config.profiles[exe].scaler.replace("_", " ")}`;
+    name.textContent = exe;
     const del = document.createElement("button");
     del.className = "del";
     del.textContent = "Delete";
@@ -155,7 +199,7 @@ async function pollStatus() {
     const st = await invoke("get_status");
     running = st.running;
     const s = st.stats;
-    const state = running ? s.state : (s.state === "error" ? "error" : "idle");
+    const state = running ? s.state : s.state === "error" ? "error" : "idle";
     $("stateDot").className = "dot " + state;
     $("stateText").textContent =
       STATE_TEXT[state] + (running && s.game_title ? ` — ${s.game_title}` : "");
@@ -163,10 +207,13 @@ async function pollStatus() {
     $("outFps").textContent = running && s.present_fps ? s.present_fps.toFixed(0) : "–";
     $("srcRes").textContent = running && s.src_width ? `${s.src_width}×${s.src_height}` : "–";
     $("dstRes").textContent = running && s.dst_width ? `${s.dst_width}×${s.dst_height}` : "–";
+    $("gpuLine").textContent = running && s.gpu_name ? `Running on ${s.gpu_name}` : "";
+
     const err = $("errorBox");
     err.hidden = !(state === "error" && s.last_error);
     err.textContent = s.last_error || "";
-    $("tipBox").hidden = !(running && s.src_width && s.src_width >= s.dst_width && s.src_height >= s.dst_height);
+    $("tipBox").hidden = !(running && s.src_width && s.dst_width &&
+      s.src_width >= s.dst_width && s.src_height >= s.dst_height);
 
     const btn = $("scaleBtn");
     btn.textContent = running ? "Stop" : "Scale";
@@ -183,15 +230,8 @@ async function pollStatus() {
 // ---------- wire up ----------
 $("refreshBtn").onclick = loadWindows;
 $("search").oninput = renderWindows;
-$("scaler").onchange = onFormChange;
-$("sharpness").oninput = onFormChange;
-$("delay_secs").onchange = onFormChange;
-TOGGLES.forEach((k) => ($(k).onchange = onFormChange));
-document.querySelectorAll("#fit button").forEach((b) => {
-  b.onclick = () => {
-    document.querySelectorAll("#fit button").forEach((x) => x.classList.toggle("on", x === b));
-    onFormChange();
-  };
+document.querySelectorAll(".settings select, .settings input").forEach((el) => {
+  el.addEventListener(el.type === "range" ? "input" : "change", onFormChange);
 });
 
 $("scaleBtn").onclick = async () => {
@@ -217,6 +257,7 @@ $("saveProfileBtn").onclick = async () => {
 };
 
 (async function init() {
+  await loadHardware();
   await reloadConfig();
   fillForm(settingsFor(null));
   await loadWindows();

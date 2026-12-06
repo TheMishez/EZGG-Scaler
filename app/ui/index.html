@@ -19,8 +19,8 @@
   </header>
 
   <main class="layout">
-    <!-- Left: game picker + run -->
-    <section class="col">
+    <!-- Left: game picker, run, profiles -->
+    <section class="side">
       <div class="card grow">
         <div class="card-head">
           <h2>Game</h2>
@@ -35,78 +35,126 @@
           <span class="dot" id="stateDot"></span>
           <span id="stateText">Idle</span>
         </div>
-        <div class="stats" id="stats">
+        <div class="stats">
           <div><label>Game FPS</label><b id="capFps">–</b></div>
           <div><label>Output FPS</label><b id="outFps">–</b></div>
           <div><label>Input</label><b id="srcRes">–</b></div>
           <div><label>Output</label><b id="dstRes">–</b></div>
         </div>
+        <div class="gpu-line muted" id="gpuLine"></div>
         <div class="error" id="errorBox" hidden></div>
-        <div class="tip" id="tipBox" hidden>Your game is already running at full screen resolution, so there's nothing to upscale. Set it to <b>windowed</b> at a lower resolution (e.g. 1920×1080 or 1280×960), then scale again.</div>
+        <div class="tip" id="tipBox" hidden>Your game is already at full screen resolution, so there's nothing to upscale. In the game, pick <b>Windowed</b> (not Fullscreen Windowed) at a lower resolution like 1280×720, then scale again.</div>
         <button class="primary big" id="scaleBtn" disabled>Scale</button>
       </div>
-    </section>
-
-    <!-- Right: settings -->
-    <section class="col">
-      <div class="card">
-        <div class="card-head">
-          <h2>Scaling</h2>
-          <span class="pill" id="profileBadge">Default settings</span>
-        </div>
-
-        <label class="field-label" for="scaler">Scaling type</label>
-        <select id="scaler">
-          <option value="fsr1">FSR 1 (AMD) – best for most 3D games</option>
-          <option value="lanczos">Lanczos – very sharp, great for 2D &amp; UI</option>
-          <option value="bicubic">Bicubic – smooth and clean</option>
-          <option value="bilinear">Bilinear – soft, cheapest</option>
-          <option value="sharp_bilinear">Sharp Bilinear – crisp pixel art at any size</option>
-          <option value="integer">Integer – perfect pixels, whole-number scaling</option>
-          <option value="nearest">Nearest Neighbour – blocky pixels at any size</option>
-        </select>
-
-        <label class="field-label">Fit</label>
-        <div class="segmented" id="fit">
-          <button data-value="aspect_ratio">Keep aspect ratio</button>
-          <button data-value="stretch">Stretch to fill</button>
-        </div>
-
-        <label class="field-label" for="sharpness">Sharpness <span id="sharpVal" class="muted"></span></label>
-        <input type="range" id="sharpness" min="0" max="100" step="1" />
-      </div>
 
       <div class="card">
-        <div class="card-head"><h2>Behaviour</h2></div>
-        <div class="toggles">
-          <label class="toggle"><input type="checkbox" id="capture_cursor" /><span></span>
-            <div><b>Scale the cursor</b><small>Draw the mouse inside the upscaled image</small></div></label>
-          <label class="toggle"><input type="checkbox" id="clip_cursor" /><span></span>
-            <div><b>Lock cursor to game</b><small>Stops the mouse escaping the game window</small></div></label>
-          <label class="toggle"><input type="checkbox" id="hide_when_unfocused" /><span></span>
-            <div><b>Pause when alt-tabbed</b><small>Hide the overlay when the game isn't focused</small></div></label>
-          <label class="toggle"><input type="checkbox" id="vsync" /><span></span>
-            <div><b>V-Sync</b><small>Off = lowest input latency (may tear)</small></div></label>
-        </div>
-        <div class="inline">
-          <label class="field-label" for="delay_secs">Start delay (seconds, button only)</label>
-          <input type="number" id="delay_secs" min="0" max="30" />
-        </div>
-      </div>
-
-      <div class="card disabled">
-        <div class="card-head"><h2>Frame Generation</h2><span class="pill soon">Coming in v2</span></div>
-        <p class="muted">2×/3×/4× and adaptive frame generation, built from scratch for EZGG Scaler.</p>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><h2>Profiles</h2></div>
+        <div class="card-head"><h2>Profiles</h2><span class="pill" id="profileBadge">Default settings</span></div>
         <div class="save-row">
           <button class="secondary" id="saveDefaultBtn">Save as default</button>
           <button class="secondary" id="saveProfileBtn" disabled>Save for this game</button>
         </div>
         <ul id="profileList" class="profile-list"></ul>
         <div class="toast" id="toast" hidden></div>
+      </div>
+    </section>
+
+    <!-- Right: settings, two columns like Lossless Scaling -->
+    <section class="settings">
+      <div class="settings-col">
+        <div class="card disabled">
+          <h3>Frame Generation <span class="pill soon">Coming in v2</span></h3>
+          <div class="row"><label>Type</label>
+            <select disabled><option>Off</option></select></div>
+        </div>
+
+        <div class="card">
+          <h3>Capture</h3>
+          <div class="row"><label>Capture API</label>
+            <select id="captureApi">
+              <option value="wgc">WGC (Windows Graphics Capture)</option>
+              <option disabled>DXGI – coming soon</option>
+            </select></div>
+          <div class="row top"><label>Crop input <small>pixels trimmed from each edge</small></label>
+            <div class="crop">
+              <input type="number" min="0" id="crop_top" class="c-top" title="Top" />
+              <input type="number" min="0" id="crop_left" class="c-left" title="Left" />
+              <div class="c-icon">⌗</div>
+              <input type="number" min="0" id="crop_right" class="c-right" title="Right" />
+              <input type="number" min="0" id="crop_bottom" class="c-bottom" title="Bottom" />
+            </div></div>
+        </div>
+
+        <div class="card">
+          <h3>Cursor</h3>
+          <label class="toggle row"><span class="t-text">Clip cursor<small>Keep the mouse inside the game window</small></span><input type="checkbox" id="clip_cursor" /><span class="sw"></span></label>
+          <label class="toggle row"><span class="t-text">Adjust cursor speed<small>Slow the mouse to match the upscaled size</small></span><input type="checkbox" id="adjust_cursor_speed" /><span class="sw"></span></label>
+          <label class="toggle row"><span class="t-text">Hide cursor<small>Don't draw a cursor at all</small></span><input type="checkbox" id="hide_cursor" /><span class="sw"></span></label>
+          <label class="toggle row"><span class="t-text">Scale cursor<small>Enlarge the cursor with the image</small></span><input type="checkbox" id="scale_cursor" /><span class="sw"></span></label>
+        </div>
+      </div>
+
+      <div class="settings-col">
+        <div class="card">
+          <h3>Scaling</h3>
+          <div class="row"><label for="scaler">Type</label>
+            <select id="scaler">
+              <option value="off">Off</option>
+              <option value="fsr1">FSR (AMD)</option>
+              <option value="lanczos">Lanczos</option>
+              <option value="bicubic">Bicubic</option>
+              <option value="bilinear">Bilinear</option>
+              <option value="sharp_bilinear">Sharp Bilinear</option>
+              <option value="integer">Integer</option>
+              <option value="nearest">Nearest Neighbor</option>
+            </select></div>
+          <p class="hint" id="scalerHint"></p>
+          <div class="divider"></div>
+          <div class="row"><label for="scale_mode">Mode</label>
+            <select id="scale_mode">
+              <option value="auto">Auto</option>
+              <option value="custom">Custom</option>
+            </select></div>
+          <div class="row" id="fitRow"><label for="fit"></label>
+            <select id="fit">
+              <option value="aspect_ratio">Aspect ratio</option>
+              <option value="stretch">Fullscreen</option>
+            </select></div>
+          <div class="row" id="factorRow"><label for="custom_factor">Scale factor</label>
+            <input type="number" id="custom_factor" min="0.25" max="10" step="0.05" /></div>
+          <div class="row"><label for="sharpness">Sharpness <span id="sharpVal" class="muted"></span></label>
+            <input type="range" id="sharpness" min="0" max="100" step="1" /></div>
+        </div>
+
+        <div class="card">
+          <h3>Rendering</h3>
+          <div class="row"><label for="sync_mode">Sync mode</label>
+            <select id="sync_mode">
+              <option value="off">Off (Allow tearing)</option>
+              <option value="default">Default</option>
+              <option value="vsync">Vsync</option>
+              <option value="vsync_half">Vsync ½</option>
+              <option value="vsync_third">Vsync ⅓</option>
+            </select></div>
+          <div class="row"><label for="max_frame_latency">Max frame latency</label>
+            <input type="number" id="max_frame_latency" min="1" max="16" /></div>
+          <label class="toggle row"><span class="t-text">Draw FPS<small>Game FPS counter in the top-left corner</small></span><input type="checkbox" id="draw_fps" /><span class="sw"></span></label>
+          <label class="toggle row off"><span class="t-text">HDR support <span class="pill soon">soon</span></span><input type="checkbox" disabled /><span class="sw"></span></label>
+          <label class="toggle row off"><span class="t-text">G-Sync / FreeSync support <span class="pill soon">soon</span></span><input type="checkbox" disabled /><span class="sw"></span></label>
+        </div>
+
+        <div class="card">
+          <h3>GPU &amp; Display</h3>
+          <div class="row"><label for="gpu">Preferred GPU</label><select id="gpu"></select></div>
+          <div class="row"><label for="output_display">Output display</label><select id="output_display"></select></div>
+          <p class="hint">Applies the next time you start scaling.</p>
+        </div>
+
+        <div class="card">
+          <h3>Behavior</h3>
+          <label class="toggle row"><span class="t-text">Pause when alt-tabbed<small>Hide the overlay while the game isn't focused</small></span><input type="checkbox" id="hide_when_unfocused" /><span class="sw"></span></label>
+          <div class="row"><label for="delay_secs">Start delay <small>seconds, Scale button only</small></label>
+            <input type="number" id="delay_secs" min="0" max="30" /></div>
+        </div>
       </div>
     </section>
   </main>

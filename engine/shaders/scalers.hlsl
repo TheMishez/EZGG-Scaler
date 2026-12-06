@@ -112,3 +112,29 @@ float4 PS_Cursor(VSOut i) : SV_Target
 {
     return src.SampleLevel(pointSampler, i.uv, 0);
 }
+
+// FPS counter. srcSize.x = value, srcSize.y = digit count. Box is (4*n+1) x 7 cells.
+static const uint DIGITS[10] = {
+    0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7292, 0x7bef, 0x7bcf
+};
+
+float4 PS_Fps(VSOut i) : SV_Target
+{
+    uint value = (uint)srcSize.x;
+    uint n = max((uint)srcSize.y, 1u);
+    float2 grid = float2(4.0 * n + 1.0, 7.0);
+    int2 cell = int2(floor(i.uv * grid));
+    int x = cell.x - 1;
+    int y = cell.y - 1;
+    float4 bg = float4(0.0, 0.0, 0.0, 0.55);
+    if (x < 0 || y < 0 || y > 4 || x >= (int)(4 * n)) return bg;
+    uint idx = (uint)x / 4;
+    uint col = (uint)x % 4;
+    if (col == 3) return bg;
+    uint div = 1;
+    [loop] for (uint k = idx + 1; k < n; k++) div *= 10;
+    uint digit = (value / div) % 10;
+    uint bit = 14 - ((uint)y * 3 + col);
+    bool on = (DIGITS[digit] >> bit) & 1;
+    return on ? float4(0.0, 0.898, 0.627, 1.0) : bg;
+}

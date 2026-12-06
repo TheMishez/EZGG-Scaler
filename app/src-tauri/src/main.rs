@@ -5,7 +5,7 @@ mod config;
 use std::sync::{Arc, Mutex};
 
 use config::AppConfig;
-use ezgg_engine::{win, Engine, Settings, Stats, WindowInfo};
+use ezgg_engine::{win, DisplayInfo, Engine, GpuInfo, Settings, Stats, WindowInfo};
 use serde::Serialize;
 use tauri::State;
 
@@ -39,6 +39,16 @@ fn start_with_profile(
 #[tauri::command]
 fn list_windows() -> Vec<WindowInfo> {
     ezgg_engine::list_windows()
+}
+
+#[tauri::command]
+fn list_displays() -> Vec<DisplayInfo> {
+    ezgg_engine::list_displays()
+}
+
+#[tauri::command]
+fn list_gpus() -> Vec<GpuInfo> {
+    ezgg_engine::list_gpus()
 }
 
 #[tauri::command]
@@ -130,6 +140,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             list_windows,
+            list_displays,
+            list_gpus,
             get_config,
             save_settings,
             delete_profile,
