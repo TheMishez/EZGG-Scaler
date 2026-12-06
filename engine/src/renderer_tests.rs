@@ -486,15 +486,40 @@ fn frame_generation_keeps_static_hud_crisp() {
         .unwrap();
 
     let mut worst = 0i32;
+    let mut bad = Vec::new();
+    let mut checked = 0;
     for y in (304..326).step_by(5) {
         for x in (60..380).step_by(3) {
             let want = hud(x, y).unwrap() as i32 * 3;
             let got = brightness(&device, &ctx, &out, x, y) as i32;
+            checked += 1;
+            if (want - got).abs() > 30 {
+                bad.push(format!("({x},{y}) want {want} got {got}"));
+            }
             worst = worst.max((want - got).abs());
         }
     }
+    // Diagnostics: motion vectors (finest level, half res) inside the HUD and in the scene.
+    let fs = renderer.flow.as_ref().unwrap();
+    let finest = &fs.flow[fs.start];
+    let flow_at = |x: u32, y: u32| {
+        let p = read_raw(&device, &ctx, &finest.tex, x, y, 4);
+        (
+            half_to_f32(u16::from_le_bytes([p[0], p[1]])),
+            half_to_f32(u16::from_le_bytes([p[2], p[3]])),
+        )
+    };
+    let hud_flow: Vec<String> = [(60u32, 157u32), (110, 157), (150, 160), (190, 155)]
+        .iter()
+        .map(|&(x, y)| format!("{:?}", flow_at(x, y)))
+        .collect();
+    let scene_flow = format!("{:?}", flow_at(160, 60));
     assert!(
         worst <= 30,
-        "HUD pixels changed by up to {worst} (sum of RGB) in the generated frame"
+        "HUD pixels changed by up to {worst}: {} of {checked} bad, e.g. {} | HUD flow {} | scene flow {}",
+        bad.len(),
+        bad.iter().take(10).cloned().collect::<Vec<_>>().join(", "),
+        hud_flow.join(" "),
+        scene_flow
     );
 }
