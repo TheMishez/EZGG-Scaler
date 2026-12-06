@@ -1,0 +1,349 @@
+//! D3D11 device + the two-pass scaling pipeline:
+//!   pass 1: game frame  -> `mid` texture at output size, using the chosen scaler
+//!   pass 2: `mid`       -> overlay back buffer (letterboxed), FSR RCAS sharpen or plain copy
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+
+use windows::core::Result;
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::{
+    D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0,
+    D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+};
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
+};
+
+use crate::settings::{FitMode, ScalerKind, Settings};
+use crate::shaders::{self, Source, PIXEL_SHADERS};
+use crate::win::Rect;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Params {
+    src_size: [f32; 2],
+    dst_size: [f32; 2],
+    dst_offset: [f32; 2],
+    rcas_stops: f32,
+    _pad: f32,
+}
+
+struct Target {
+    tex: ID3D11Texture2D,
+    srv: ID3D11ShaderResourceView,
+    rtv: Option<ID3D11RenderTargetView>,
+    w: u32,
+    h: u32,
+}
+
+pub fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let levels = [
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_10_0,
+    ];
+    let mut device = None;
+    let mut ctx = None;
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            Some(&levels),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut ctx),
+        )?;
+    }
+    Ok((device.unwrap(), ctx.unwrap()))
+}
+
+pub struct Renderer {
+    device: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    vs: ID3D11VertexShader,
+    ps: HashMap<&'static str, ID3D11PixelShader>,
+    point: ID3D11SamplerState,
+    linear: ID3D11SamplerState,
+    cbuf: ID3D11Buffer,
+    src: Option<Target>,
+    mid: Option<Target>,
+}
+
+impl Renderer {
+    pub fn new(device: &ID3D11Device, ctx: &ID3D11DeviceContext) -> Result<Self> {
+        let vs_bytes = shaders::compile(Source::Scalers, "VSMain", "vs_5_0")?;
+        let mut vs = None;
+        unsafe { device.CreateVertexShader(&vs_bytes, None, Some(&mut vs))? };
+
+        let mut ps = HashMap::new();
+        for (src, entry) in PIXEL_SHADERS {
+            let bytes = shaders::compile(*src, entry, "ps_5_0")?;
+            let mut shader = None;
+            unsafe { device.CreatePixelShader(&bytes, None, Some(&mut shader))? };
+            ps.insert(*entry, shader.unwrap());
+        }
+
+        let point = sampler(device, D3D11_FILTER_MIN_MAG_MIP_POINT)?;
+        let linear = sampler(device, D3D11_FILTER_MIN_MAG_MIP_LINEAR)?;
+
+        let desc = D3D11_BUFFER_DESC {
+            ByteWidth: std::mem::size_of::<Params>() as u32,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            ..Default::default()
+        };
+        let mut cbuf = None;
+        unsafe { device.CreateBuffer(&desc, None, Some(&mut cbuf))? };
+
+        Ok(Self {
+            device: device.clone(),
+            ctx: ctx.clone(),
+            vs: vs.unwrap(),
+            ps,
+            point,
+            linear,
+            cbuf: cbuf.unwrap(),
+            src: None,
+            mid: None,
+        })
+    }
+
+    /// Where the scaled image lands on the monitor (relative to the monitor's top-left).
+    pub fn dest_rect(settings: &Settings, src_w: u32, src_h: u32, mon_w: u32, mon_h: u32) -> Rect {
+        let (sw, sh, mw, mh) = (src_w as f64, src_h as f64, mon_w as f64, mon_h as f64);
+        let (w, h) = if settings.scaler == ScalerKind::Integer {
+            let k = (mw / sw).min(mh / sh).floor().max(1.0);
+            (sw * k, sh * k)
+        } else {
+            match settings.fit {
+                FitMode::Stretch => (mw, mh),
+                FitMode::AspectRatio => {
+                    let k = (mw / sw).min(mh / sh);
+                    ((sw * k).round(), (sh * k).round())
+                }
+            }
+        };
+        let w = (w as i32).clamp(1, mon_w as i32);
+        let h = (h as i32).clamp(1, mon_h as i32);
+        Rect {
+            x: (mon_w as i32 - w) / 2,
+            y: (mon_h as i32 - h) / 2,
+            w,
+            h,
+        }
+    }
+
+    /// Copy the game's client area out of the captured frame into our own texture.
+    pub fn upload(&mut self, frame: &ID3D11Texture2D, crop: Rect) -> Result<()> {
+        let (w, h) = (crop.w.max(1) as u32, crop.h.max(1) as u32);
+        if self.src.as_ref().map(|t| (t.w, t.h)) != Some((w, h)) {
+            self.src = Some(make_target(
+                &self.device,
+                w,
+                h,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+                false,
+            )?);
+        }
+        let src = self.src.as_ref().unwrap();
+        let bx = D3D11_BOX {
+            left: crop.x as u32,
+            top: crop.y as u32,
+            front: 0,
+            right: (crop.x + crop.w) as u32,
+            bottom: (crop.y + crop.h) as u32,
+            back: 1,
+        };
+        unsafe {
+            self.ctx
+                .CopySubresourceRegion(&src.tex, 0, 0, 0, 0, frame, 0, Some(&bx));
+        }
+        Ok(())
+    }
+
+    /// Run both passes into `backbuffer`. Returns the destination rectangle used.
+    pub fn render(
+        &mut self,
+        backbuffer: &ID3D11RenderTargetView,
+        mon_w: u32,
+        mon_h: u32,
+        settings: &Settings,
+    ) -> Result<Rect> {
+        let Some(src) = self.src.as_ref() else {
+            return Ok(Rect::default());
+        };
+        let (src_w, src_h) = (src.w, src.h);
+        let src_srv = src.srv.clone();
+        let dst = Self::dest_rect(settings, src_w, src_h, mon_w, mon_h);
+        let (dw, dh) = (dst.w as u32, dst.h as u32);
+
+        if self.mid.as_ref().map(|t| (t.w, t.h)) != Some((dw, dh)) {
+            self.mid = Some(make_target(
+                &self.device,
+                dw,
+                dh,
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+                true,
+            )?);
+        }
+        let mid_rtv = self.mid.as_ref().unwrap().rtv.clone().unwrap();
+        let mid_srv = self.mid.as_ref().unwrap().srv.clone();
+
+        let scaler_ps = match settings.scaler {
+            ScalerKind::Fsr1 => "PS_Easu",
+            ScalerKind::Lanczos => "PS_Lanczos",
+            ScalerKind::Bicubic => "PS_Bicubic",
+            ScalerKind::Bilinear => "PS_Bilinear",
+            ScalerKind::SharpBilinear => "PS_SharpBilinear",
+            ScalerKind::Integer | ScalerKind::Nearest => "PS_Nearest",
+        };
+        let sharp = settings.sharpness.clamp(0.0, 1.0);
+        let final_ps = if sharp > 0.001 { "PS_Rcas" } else { "PS_Copy" };
+
+        let ctx = &self.ctx;
+        unsafe {
+            ctx.IASetInputLayout(None);
+            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.VSSetShader(&self.vs, None);
+            ctx.PSSetSamplers(
+                0,
+                Some(&[Some(self.point.clone()), Some(self.linear.clone())]),
+            );
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cbuf.clone())]));
+
+            // Pass 1: scale.
+            self.set_params(Params {
+                src_size: [src_w as f32, src_h as f32],
+                dst_size: [dw as f32, dh as f32],
+                dst_offset: [0.0, 0.0],
+                rcas_stops: 0.0,
+                _pad: 0.0,
+            });
+            ctx.OMSetRenderTargets(Some(&[Some(mid_rtv)]), None);
+            ctx.RSSetViewports(Some(&[viewport(0.0, 0.0, dw as f32, dh as f32)]));
+            ctx.PSSetShader(&self.ps[scaler_ps], None);
+            ctx.PSSetShaderResources(0, Some(&[Some(src_srv)]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&[None]));
+
+            // Pass 2: sharpen / copy into the letterboxed back buffer.
+            let black = [0.0f32, 0.0, 0.0, 1.0];
+            ctx.ClearRenderTargetView(backbuffer, &black);
+            self.set_params(Params {
+                src_size: [dw as f32, dh as f32],
+                dst_size: [dw as f32, dh as f32],
+                dst_offset: [dst.x as f32, dst.y as f32],
+                // UI 1.0 => 0 stops (max), UI ~0 => 2 stops (subtle).
+                rcas_stops: (1.0 - sharp) * 2.0,
+                _pad: 0.0,
+            });
+            ctx.OMSetRenderTargets(Some(&[Some(backbuffer.clone())]), None);
+            ctx.RSSetViewports(Some(&[viewport(
+                dst.x as f32,
+                dst.y as f32,
+                dw as f32,
+                dh as f32,
+            )]));
+            ctx.PSSetShader(&self.ps[final_ps], None);
+            ctx.PSSetShaderResources(0, Some(&[Some(mid_srv)]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&[None]));
+            ctx.OMSetRenderTargets(None, None);
+        }
+        Ok(dst)
+    }
+
+    fn set_params(&self, p: Params) {
+        unsafe {
+            self.ctx.UpdateSubresource(
+                &self.cbuf,
+                0,
+                None,
+                &p as *const Params as *const c_void,
+                0,
+                0,
+            );
+        }
+    }
+}
+
+fn viewport(x: f32, y: f32, w: f32, h: f32) -> D3D11_VIEWPORT {
+    D3D11_VIEWPORT {
+        TopLeftX: x,
+        TopLeftY: y,
+        Width: w,
+        Height: h,
+        MinDepth: 0.0,
+        MaxDepth: 1.0,
+    }
+}
+
+fn sampler(device: &ID3D11Device, filter: D3D11_FILTER) -> Result<ID3D11SamplerState> {
+    let desc = D3D11_SAMPLER_DESC {
+        Filter: filter,
+        AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+        AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+        AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+        MipLODBias: 0.0,
+        MaxAnisotropy: 1,
+        ComparisonFunc: D3D11_COMPARISON_NEVER,
+        BorderColor: [0.0; 4],
+        MinLOD: 0.0,
+        MaxLOD: f32::MAX,
+    };
+    let mut s = None;
+    unsafe { device.CreateSamplerState(&desc, Some(&mut s))? };
+    Ok(s.unwrap())
+}
+
+fn make_target(
+    device: &ID3D11Device,
+    w: u32,
+    h: u32,
+    format: DXGI_FORMAT,
+    render_target: bool,
+) -> Result<Target> {
+    let mut bind = D3D11_BIND_SHADER_RESOURCE.0 as u32;
+    if render_target {
+        bind |= D3D11_BIND_RENDER_TARGET.0 as u32;
+    }
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: bind,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut tex = None;
+    let mut srv = None;
+    let mut rtv = None;
+    unsafe {
+        device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+        let tex_ref = tex.as_ref().unwrap();
+        device.CreateShaderResourceView(tex_ref, None, Some(&mut srv))?;
+        if render_target {
+            device.CreateRenderTargetView(tex_ref, None, Some(&mut rtv))?;
+        }
+    }
+    Ok(Target {
+        tex: tex.unwrap(),
+        srv: srv.unwrap(),
+        rtv,
+        w,
+        h,
+    })
+}

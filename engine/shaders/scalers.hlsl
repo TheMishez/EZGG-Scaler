@@ -1,0 +1,108 @@
+// EZGG Scaler - classic scaling filters. Appended to common.hlsl at runtime.
+
+float4 PS_Nearest(VSOut i) : SV_Target
+{
+    return float4(src.SampleLevel(pointSampler, i.uv, 0).rgb, 1.0);
+}
+
+float4 PS_Bilinear(VSOut i) : SV_Target
+{
+    return float4(src.SampleLevel(linearSampler, i.uv, 0).rgb, 1.0);
+}
+
+// Sharp bilinear: nearest-neighbour inside each source pixel, a thin bilinear seam
+// at the edges. Keeps pixel art crisp without uneven pixel widths at odd scales.
+float4 PS_SharpBilinear(VSOut i) : SV_Target
+{
+    float2 texel = i.uv * srcSize;
+    float2 texelFloor = floor(texel);
+    float2 s = frac(texel);
+    float2 scale = max(floor(dstSize / srcSize), 1.0);
+    float2 regionRange = 0.5 - 0.5 / scale;
+    float2 centerDist = s - 0.5;
+    float2 f = (centerDist - clamp(centerDist, -regionRange, regionRange)) * scale + 0.5;
+    float2 uv = (texelFloor + f) / srcSize;
+    return float4(src.SampleLevel(linearSampler, uv, 0).rgb, 1.0);
+}
+
+// Catmull-Rom bicubic in 9 bilinear taps.
+float4 PS_Bicubic(VSOut i) : SV_Target
+{
+    float2 samplePos = i.uv * srcSize;
+    float2 texPos1 = floor(samplePos - 0.5) + 0.5;
+    float2 f = samplePos - texPos1;
+
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+
+    float2 w12 = w1 + w2;
+    float2 offset12 = w2 / w12;
+
+    float2 t0  = (texPos1 - 1.0) / srcSize;
+    float2 t3  = (texPos1 + 2.0) / srcSize;
+    float2 t12 = (texPos1 + offset12) / srcSize;
+
+    float3 r = 0;
+    r += src.SampleLevel(linearSampler, float2(t0.x,  t0.y),  0).rgb * w0.x  * w0.y;
+    r += src.SampleLevel(linearSampler, float2(t12.x, t0.y),  0).rgb * w12.x * w0.y;
+    r += src.SampleLevel(linearSampler, float2(t3.x,  t0.y),  0).rgb * w3.x  * w0.y;
+    r += src.SampleLevel(linearSampler, float2(t0.x,  t12.y), 0).rgb * w0.x  * w12.y;
+    r += src.SampleLevel(linearSampler, float2(t12.x, t12.y), 0).rgb * w12.x * w12.y;
+    r += src.SampleLevel(linearSampler, float2(t3.x,  t12.y), 0).rgb * w3.x  * w12.y;
+    r += src.SampleLevel(linearSampler, float2(t0.x,  t3.y),  0).rgb * w0.x  * w3.y;
+    r += src.SampleLevel(linearSampler, float2(t12.x, t3.y),  0).rgb * w12.x * w3.y;
+    r += src.SampleLevel(linearSampler, float2(t3.x,  t3.y),  0).rgb * w3.x  * w3.y;
+    return float4(saturate(r), 1.0);
+}
+
+// Lanczos-3 with anti-ringing (clamped to the 2x2 nearest source pixels).
+float LanczosWeight(float x)
+{
+    x = abs(x);
+    if (x < 1e-5) return 1.0;
+    if (x >= 3.0) return 0.0;
+    float px = 3.14159265 * x;
+    return 3.0 * sin(px) * sin(px / 3.0) / (px * px);
+}
+
+float4 PS_Lanczos(VSOut i) : SV_Target
+{
+    float2 pos = i.uv * srcSize - 0.5;
+    float2 base = floor(pos);
+    float2 f = pos - base;
+    int2 ibase = int2(base);
+    int2 maxPos = int2(srcSize) - 1;
+
+    float3 sum = 0;
+    float wsum = 0;
+    float3 lo = 1e9;
+    float3 hi = -1e9;
+
+    [unroll] for (int y = -2; y <= 3; y++)
+    {
+        float wy = LanczosWeight((float)y - f.y);
+        [unroll] for (int x = -2; x <= 3; x++)
+        {
+            float w = LanczosWeight((float)x - f.x) * wy;
+            int2 p = clamp(ibase + int2(x, y), int2(0, 0), maxPos);
+            float3 c = src.Load(int3(p, 0)).rgb;
+            sum += c * w;
+            wsum += w;
+            if (x >= 0 && x <= 1 && y >= 0 && y <= 1)
+            {
+                lo = min(lo, c);
+                hi = max(hi, c);
+            }
+        }
+    }
+    float3 c = sum / max(wsum, 1e-5);
+    return float4(clamp(c, lo, hi), 1.0);
+}
+
+// Final pass when sharpening is off: 1:1 copy into the letterboxed viewport.
+float4 PS_Copy(VSOut i) : SV_Target
+{
+    return float4(src.Load(int3(OutPixel(i.pos), 0)).rgb, 1.0);
+}

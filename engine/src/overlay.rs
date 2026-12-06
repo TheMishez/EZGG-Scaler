@@ -1,0 +1,222 @@
+//! The full-screen, click-through overlay window the scaled game is drawn into.
+
+use std::sync::Once;
+
+use windows::core::{w, Interface, Result};
+use windows::Win32::Foundation::{BOOL, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11RenderTargetView, ID3D11Texture2D};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGIFactory5, IDXGISwapChain1,
+    DXGI_FEATURE_PRESENT_ALLOW_TEARING, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT,
+    DXGI_PRESENT_ALLOW_TEARING, DXGI_SCALING_NONE, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, DXGI_SWAP_EFFECT_FLIP_DISCARD,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
+    RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage,
+    HMENU, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_HIDE, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+
+use crate::win::Rect;
+
+const MA_NOACTIVATE: isize = 3;
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE);
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+fn register_class() -> Result<()> {
+    static ONCE: Once = Once::new();
+    let mut result = Ok(());
+    ONCE.call_once(|| unsafe {
+        let instance = match GetModuleHandleW(None) {
+            Ok(h) => h,
+            Err(e) => {
+                result = Err(e);
+                return;
+            }
+        };
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance.into(),
+            lpszClassName: w!("EZGGScalerOverlay"),
+            ..Default::default()
+        };
+        if RegisterClassExW(&wc) == 0 {
+            result = Err(windows::core::Error::from_win32());
+        }
+    });
+    result
+}
+
+pub struct Overlay {
+    pub hwnd: HWND,
+    pub rect: Rect,
+    swapchain: IDXGISwapChain1,
+    rtv: Option<ID3D11RenderTargetView>,
+    tearing: bool,
+    visible: bool,
+}
+
+impl Overlay {
+    pub fn new(device: &ID3D11Device, rect: Rect) -> Result<Self> {
+        register_class()?;
+        let hwnd = unsafe {
+            let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+            CreateWindowExW(
+                WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_NOACTIVATE,
+                w!("EZGGScalerOverlay"),
+                w!("EZGG Scaler"),
+                WS_POPUP,
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                HWND::default(),
+                HMENU::default(),
+                instance,
+                None,
+            )?
+        };
+        unsafe {
+            // Layered + fully opaque: keeps the window click-through while DXGI flip
+            // presentation still works.
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
+        }
+
+        let dxgi_device: IDXGIDevice = device.cast()?;
+        let adapter: IDXGIAdapter = unsafe { dxgi_device.GetAdapter()? };
+        let factory: IDXGIFactory2 = unsafe { adapter.GetParent()? };
+
+        let tearing = factory
+            .cast::<IDXGIFactory5>()
+            .map(|f5| unsafe {
+                let mut allow = BOOL(0);
+                f5.CheckFeatureSupport(
+                    DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+                    &mut allow as *mut BOOL as *mut _,
+                    std::mem::size_of::<BOOL>() as u32,
+                )
+                .is_ok()
+                    && allow.as_bool()
+            })
+            .unwrap_or(false);
+
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: rect.w as u32,
+            Height: rect.h as u32,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Stereo: BOOL(0),
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_NONE,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            Flags: if tearing {
+                DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0 as u32
+            } else {
+                0
+            },
+        };
+        let swapchain = unsafe { factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None)? };
+        unsafe {
+            let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+        }
+
+        let back: ID3D11Texture2D = unsafe { swapchain.GetBuffer(0)? };
+        let mut rtv = None;
+        unsafe { device.CreateRenderTargetView(&back, None, Some(&mut rtv))? };
+
+        let mut overlay = Self {
+            hwnd,
+            rect,
+            swapchain,
+            rtv,
+            tearing,
+            visible: false,
+        };
+        overlay.set_visible(true);
+        Ok(overlay)
+    }
+
+    pub fn rtv(&self) -> &ID3D11RenderTargetView {
+        self.rtv.as_ref().expect("render target")
+    }
+
+    pub fn present(&self, vsync: bool) -> Result<()> {
+        let (interval, flags) = if vsync {
+            (1, DXGI_PRESENT(0))
+        } else if self.tearing {
+            (0, DXGI_PRESENT_ALLOW_TEARING)
+        } else {
+            (0, DXGI_PRESENT(0))
+        };
+        unsafe { self.swapchain.Present(interval, flags).ok() }
+    }
+
+    pub fn set_visible(&mut self, visible: bool) {
+        if visible == self.visible {
+            return;
+        }
+        self.visible = visible;
+        unsafe {
+            if visible {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            } else {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    /// Handle window messages for the overlay (it lives on the render thread).
+    pub fn pump(&self) {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        self.rtv = None;
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}

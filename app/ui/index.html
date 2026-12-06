@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EZGG Scaler</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="logo.png" alt="" class="logo" />
+      <div>
+        <div class="brand-name">EZGG <span>Scaler</span></div>
+        <div class="brand-sub">Upscale any windowed game to full screen</div>
+      </div>
+    </div>
+    <div class="hotkey" id="hotkeyHint">Hotkey <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd></div>
+  </header>
+
+  <main class="layout">
+    <!-- Left: game picker + run -->
+    <section class="col">
+      <div class="card grow">
+        <div class="card-head">
+          <h2>Game</h2>
+          <button class="ghost" id="refreshBtn" title="Refresh window list">↻ Refresh</button>
+        </div>
+        <input id="search" class="search" placeholder="Search windows…" />
+        <ul id="windowList" class="window-list"></ul>
+      </div>
+
+      <div class="card run">
+        <div class="status-row">
+          <span class="dot" id="stateDot"></span>
+          <span id="stateText">Idle</span>
+        </div>
+        <div class="stats" id="stats">
+          <div><label>Game FPS</label><b id="capFps">–</b></div>
+          <div><label>Output FPS</label><b id="outFps">–</b></div>
+          <div><label>Input</label><b id="srcRes">–</b></div>
+          <div><label>Output</label><b id="dstRes">–</b></div>
+        </div>
+        <div class="error" id="errorBox" hidden></div>
+        <button class="primary big" id="scaleBtn" disabled>Scale</button>
+      </div>
+    </section>
+
+    <!-- Right: settings -->
+    <section class="col">
+      <div class="card">
+        <div class="card-head">
+          <h2>Scaling</h2>
+          <span class="pill" id="profileBadge">Default settings</span>
+        </div>
+
+        <label class="field-label" for="scaler">Scaling type</label>
+        <select id="scaler">
+          <option value="fsr1">FSR 1 (AMD) – best for most 3D games</option>
+          <option value="lanczos">Lanczos – very sharp, great for 2D &amp; UI</option>
+          <option value="bicubic">Bicubic – smooth and clean</option>
+          <option value="bilinear">Bilinear – soft, cheapest</option>
+          <option value="sharp_bilinear">Sharp Bilinear – crisp pixel art at any size</option>
+          <option value="integer">Integer – perfect pixels, whole-number scaling</option>
+          <option value="nearest">Nearest Neighbour – blocky pixels at any size</option>
+        </select>
+
+        <label class="field-label">Fit</label>
+        <div class="segmented" id="fit">
+          <button data-value="aspect_ratio">Keep aspect ratio</button>
+          <button data-value="stretch">Stretch to fill</button>
+        </div>
+
+        <label class="field-label" for="sharpness">Sharpness <span id="sharpVal" class="muted"></span></label>
+        <input type="range" id="sharpness" min="0" max="100" step="1" />
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Behaviour</h2></div>
+        <div class="toggles">
+          <label class="toggle"><input type="checkbox" id="capture_cursor" /><span></span>
+            <div><b>Scale the cursor</b><small>Draw the mouse inside the upscaled image</small></div></label>
+          <label class="toggle"><input type="checkbox" id="clip_cursor" /><span></span>
+            <div><b>Lock cursor to game</b><small>Stops the mouse escaping the game window</small></div></label>
+          <label class="toggle"><input type="checkbox" id="hide_when_unfocused" /><span></span>
+            <div><b>Pause when alt-tabbed</b><small>Hide the overlay when the game isn't focused</small></div></label>
+          <label class="toggle"><input type="checkbox" id="vsync" /><span></span>
+            <div><b>V-Sync</b><small>Off = lowest input latency (may tear)</small></div></label>
+        </div>
+        <div class="inline">
+          <label class="field-label" for="delay_secs">Start delay (seconds, button only)</label>
+          <input type="number" id="delay_secs" min="0" max="30" />
+        </div>
+      </div>
+
+      <div class="card disabled">
+        <div class="card-head"><h2>Frame Generation</h2><span class="pill soon">Coming in v2</span></div>
+        <p class="muted">2×/3×/4× and adaptive frame generation, built from scratch for EZGG Scaler.</p>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Profiles</h2></div>
+        <div class="save-row">
+          <button class="secondary" id="saveDefaultBtn">Save as default</button>
+          <button class="secondary" id="saveProfileBtn" disabled>Save for this game</button>
+        </div>
+        <ul id="profileList" class="profile-list"></ul>
+        <div class="toast" id="toast" hidden></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build (fast compile check)
+        run: cargo build --release --workspace
+
+      - name: Test (compiles every shader with the real HLSL compiler)
+        run: cargo test --release -p ezgg-engine
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build app + installer
+        working-directory: app
+        run: cargo tauri build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EZGG-Scaler-windows
+          path: |
+            target/release/ezgg-scaler.exe
+            target/release/bundle/nsis/*.exe
