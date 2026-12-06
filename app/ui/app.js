@@ -166,6 +166,7 @@ async function pollStatus() {
     const err = $("errorBox");
     err.hidden = !(state === "error" && s.last_error);
     err.textContent = s.last_error || "";
+    $("tipBox").hidden = !(running && s.src_width && s.src_width >= s.dst_width && s.src_height >= s.dst_height);
 
     const btn = $("scaleBtn");
     btn.textContent = running ? "Stop" : "Scale";

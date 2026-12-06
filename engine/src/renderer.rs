@@ -71,6 +71,7 @@ pub struct Renderer {
     point: ID3D11SamplerState,
     linear: ID3D11SamplerState,
     cbuf: ID3D11Buffer,
+    blend: ID3D11BlendState,
     src: Option<Target>,
     mid: Option<Target>,
 }
@@ -101,6 +102,20 @@ impl Renderer {
         let mut cbuf = None;
         unsafe { device.CreateBuffer(&desc, None, Some(&mut cbuf))? };
 
+        let mut bdesc = D3D11_BLEND_DESC::default();
+        bdesc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: true.into(),
+            SrcBlend: D3D11_BLEND_SRC_ALPHA,
+            DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+            BlendOp: D3D11_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D11_BLEND_ONE,
+            DestBlendAlpha: D3D11_BLEND_ZERO,
+            BlendOpAlpha: D3D11_BLEND_OP_ADD,
+            RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        };
+        let mut blend = None;
+        unsafe { device.CreateBlendState(&bdesc, Some(&mut blend))? };
+
         Ok(Self {
             device: device.clone(),
             ctx: ctx.clone(),
@@ -109,6 +124,7 @@ impl Renderer {
             point,
             linear,
             cbuf: cbuf.unwrap(),
+            blend: blend.unwrap(),
             src: None,
             mid: None,
         })
@@ -257,6 +273,42 @@ impl Renderer {
             ctx.OMSetRenderTargets(None, None);
         }
         Ok(dst)
+    }
+
+    /// Whether a game frame has been uploaded yet.
+    pub fn has_frame(&self) -> bool {
+        self.src.is_some()
+    }
+
+    /// Alpha-blend the cursor sprite at (x, y) on the back buffer.
+    pub fn draw_cursor(
+        &self,
+        backbuffer: &ID3D11RenderTargetView,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        srv: &ID3D11ShaderResourceView,
+    ) {
+        let ctx = &self.ctx;
+        unsafe {
+            ctx.IASetInputLayout(None);
+            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.VSSetShader(&self.vs, None);
+            ctx.PSSetSamplers(
+                0,
+                Some(&[Some(self.point.clone()), Some(self.linear.clone())]),
+            );
+            ctx.OMSetRenderTargets(Some(&[Some(backbuffer.clone())]), None);
+            ctx.OMSetBlendState(&self.blend, None, 0xffff_ffff);
+            ctx.RSSetViewports(Some(&[viewport(x as f32, y as f32, w as f32, h as f32)]));
+            ctx.PSSetShader(&self.ps["PS_Cursor"], None);
+            ctx.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&[None]));
+            ctx.OMSetBlendState(None, None, 0xffff_ffff);
+            ctx.OMSetRenderTargets(None, None);
+        }
     }
 
     fn set_params(&self, p: Params) {

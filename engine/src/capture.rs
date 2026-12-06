@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use windows::core::{IInspectable, Interface, Result};
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -77,6 +77,8 @@ impl Capture {
         // No yellow border (Windows 11+), cursor on/off. Older builds just ignore these.
         let _ = session.SetIsBorderRequired(false);
         let _ = session.SetIsCursorCaptureEnabled(capture_cursor);
+        // Windows 11 24H2+ caps capture at ~60 FPS unless we ask for more. 1 ms = uncapped.
+        let _ = session.SetMinUpdateInterval(TimeSpan { Duration: 10_000 });
         session.StartCapture()?;
 
         Ok(Self {
@@ -86,10 +88,6 @@ impl Capture {
             pool_size: size,
             signal,
         })
-    }
-
-    pub fn set_cursor(&self, enabled: bool) {
-        let _ = self.session.SetIsCursorCaptureEnabled(enabled);
     }
 
     /// Wait up to `timeout` for the game to deliver a new frame, then return the newest one

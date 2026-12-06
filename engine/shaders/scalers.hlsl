@@ -106,3 +106,9 @@ float4 PS_Copy(VSOut i) : SV_Target
 {
     return float4(src.Load(int3(OutPixel(i.pos), 0)).rgb, 1.0);
 }
+
+// Cursor sprite, drawn with alpha blending into a viewport the size of the cursor.
+float4 PS_Cursor(VSOut i) : SV_Target
+{
+    return src.SampleLevel(pointSampler, i.uv, 0);
+}

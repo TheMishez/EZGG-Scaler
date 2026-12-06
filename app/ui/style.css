@@ -144,3 +144,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .profile-list .del { background: transparent; color: var(--muted); padding: 2px 8px; }
 .profile-list .del:hover { color: var(--danger); }
 .toast { color: var(--accent); font-size: 12px; margin-top: 8px; }
+.tip {
+  color: #ffc857; background: #ffc85712; border: 1px solid #ffc85744;
+  border-radius: 10px; padding: 8px 10px; margin-bottom: 12px; font-size: 12px;
+}

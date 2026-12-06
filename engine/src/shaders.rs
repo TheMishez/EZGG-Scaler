@@ -93,6 +93,7 @@ pub const PIXEL_SHADERS: &[(Source, &str)] = &[
     (Source::Scalers, "PS_Bicubic"),
     (Source::Scalers, "PS_Lanczos"),
     (Source::Scalers, "PS_Copy"),
+    (Source::Scalers, "PS_Cursor"),
     (Source::FsrEasu, "PS_Easu"),
     (Source::FsrRcas, "PS_Rcas"),
 ];
