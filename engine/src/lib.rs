@@ -330,12 +330,13 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
             .map(|t| t.elapsed() < Duration::from_millis(1500))
             .unwrap_or(false);
         let wanted = !win::is_minimized(game) && (focused || !settings.hide_when_unfocused);
-        let show = wanted && (receiving || last_frame.is_none());
-        overlay.set_visible(wanted && receiving && renderer.has_frame());
+        let starting = last_frame.is_none() && started.elapsed() < Duration::from_secs(2);
+        let show = wanted && (receiving || starting);
+        overlay.set_visible(show);
 
         let client = win::client_rect_screen(game);
         // Only take over the mouse while the overlay is actually on screen.
-        let active = overlay.is_visible() && focused;
+        let active = overlay.is_visible() && focused && renderer.has_frame();
         cursor.update(
             if active && settings.clip_cursor {
                 client

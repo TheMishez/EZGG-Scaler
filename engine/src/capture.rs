@@ -68,6 +68,7 @@ impl Capture {
         let arrived_cb = arrived.clone();
         pool.FrameArrived(
             &TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
+                arrived_cb.fetch_add(1, Ordering::Relaxed);
                 let (lock, cvar) = &*sig;
                 if let Ok(mut ready) = lock.lock() {
                     *ready = true;

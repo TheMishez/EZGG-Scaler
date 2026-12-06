@@ -147,16 +147,19 @@ impl Overlay {
         let mut rtv = None;
         unsafe { device.CreateRenderTargetView(&back, None, Some(&mut rtv))? };
 
-        // Starts hidden: it only appears once the game is actually sending frames,
-        // so a capture problem can never leave you staring at a black screen.
-        Ok(Self {
+        // Show the window right after the swap chain is created (the order that is known
+        // to work for a layered + flip-model window). The render loop hides it again if
+        // the game never sends a picture.
+        let mut overlay = Self {
             hwnd,
             rect,
             swapchain,
             rtv,
             tearing,
             visible: false,
-        })
+        };
+        overlay.set_visible(true);
+        Ok(overlay)
     }
 
     pub fn rtv(&self) -> &ID3D11RenderTargetView {
