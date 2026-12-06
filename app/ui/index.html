@@ -15,7 +15,14 @@
         <div class="brand-sub">Upscale any windowed game to full screen</div>
       </div>
     </div>
-    <div class="hotkey" id="hotkeyHint">Hotkey <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd></div>
+    <div class="top-right">
+      <div class="update" id="updateBox" hidden>
+        <span id="updateText"></span>
+        <button class="primary small" id="updateBtn">Update</button>
+      </div>
+      <div class="hotkey" id="hotkeyHint"></div>
+      <div class="version muted" id="versionText"></div>
+    </div>
   </header>
 
   <main class="layout">
@@ -41,7 +48,13 @@
           <div><label>Input</label><b id="srcRes">–</b></div>
           <div><label>Output</label><b id="dstRes">–</b></div>
         </div>
+        <div class="stats latency">
+          <div><label>Frame time</label><b id="frameTime">–</b></div>
+          <div><label>Added latency</label><b id="latency">–</b></div>
+        </div>
+        <canvas id="spark" class="spark" width="320" height="44"></canvas>
         <div class="gpu-line muted" id="gpuLine"></div>
+        <div class="tip" id="noticeBox" hidden></div>
         <div class="error" id="errorBox" hidden></div>
         <div class="tip" id="tipBox" hidden>Your game is already at full screen resolution, so there's nothing to upscale. In the game, pick <b>Windowed</b> (not Fullscreen Windowed) at a lower resolution like 1280×720, then scale again.</div>
         <button class="primary big" id="scaleBtn" disabled>Scale</button>
@@ -154,6 +167,7 @@
           <div class="row"><label for="max_frame_latency">Max frame latency</label>
             <input type="number" id="max_frame_latency" min="1" max="16" /></div>
           <label class="toggle row"><span class="t-text">Draw FPS<small>Game FPS counter in the top-left corner</small></span><input type="checkbox" id="draw_fps" /><span class="sw"></span></label>
+          <label class="toggle row"><span class="t-text">Draw frame-time graph<small>Frame pacing + added latency (ms) under the FPS counter</small></span><input type="checkbox" id="draw_graph" /><span class="sw"></span></label>
           <label class="toggle row"><span class="t-text">HDR support<small>Keep HDR games in HDR (needs Windows HDR on)</small></span><input type="checkbox" id="hdr" /><span class="sw"></span></label>
           <label class="toggle row"><span class="t-text">G-Sync / FreeSync support <span class="pill soon">beta</span><small>Lets VRR and real tearing engage. Clicks are passed to the game</small></span><input type="checkbox" id="vrr" /><span class="sw"></span></label>
           <p class="hint">HDR, G-Sync and capture API changes apply the next time you start scaling.</p>
@@ -164,6 +178,34 @@
           <div class="row"><label for="gpu">Preferred GPU</label><select id="gpu"></select></div>
           <div class="row"><label for="output_display">Output display</label><select id="output_display"></select></div>
           <p class="hint">Applies the next time you start scaling.</p>
+          <details class="guide">
+            <summary>Dual-GPU frame generation setup</summary>
+            <ol>
+              <li>Plug your monitor into the <b>second</b> GPU (or the motherboard, for integrated graphics).</li>
+              <li>In Windows Graphics settings, set your game to run on your <b>main</b> GPU.</li>
+              <li>Here, set <b>Preferred GPU</b> to the second GPU and Capture API to <b>WGC</b>.</li>
+            </ol>
+            <p class="hint">The game renders on your main GPU at full speed while EZGG Scaler upscales and generates frames on the second one.</p>
+            <button class="secondary" id="gfxSettingsBtn">Open Windows Graphics settings</button>
+          </details>
+        </div>
+
+        <div class="card">
+          <h3>App</h3>
+          <label class="toggle row"><span class="t-text">Auto-scale games with a profile<small>Starts scaling 2 s after a saved game is in front</small></span><input type="checkbox" class="pref" id="auto_scale" /><span class="sw"></span></label>
+          <label class="toggle row"><span class="t-text">Start with Windows</span><input type="checkbox" class="pref" id="start_with_windows" /><span class="sw"></span></label>
+          <label class="toggle row"><span class="t-text">Start minimized to tray</span><input type="checkbox" class="pref" id="start_minimized" /><span class="sw"></span></label>
+          <label class="toggle row"><span class="t-text">Close to tray<small>Keep running in the tray when you close this window</small></span><input type="checkbox" class="pref" id="close_to_tray" /><span class="sw"></span></label>
+          <label class="toggle row"><span class="t-text">Check for updates</span><input type="checkbox" class="pref" id="check_updates" /><span class="sw"></span></label>
+        </div>
+
+        <div class="card">
+          <h3>Hotkeys</h3>
+          <div class="row"><label>Start / stop scaling</label><button class="hk" data-hk="toggle_scale"></button></div>
+          <div class="row"><label>Toggle frame generation</label><button class="hk" data-hk="toggle_frame_gen"></button></div>
+          <div class="row"><label>Cycle scaling type</label><button class="hk" data-hk="cycle_scaler"></button></div>
+          <div class="row"><label>Toggle FPS overlay</label><button class="hk" data-hk="toggle_overlay"></button></div>
+          <p class="hint">Click a hotkey, then press the new combination. Backspace clears it, Esc cancels.</p>
         </div>
 
         <div class="card">

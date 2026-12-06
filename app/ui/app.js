@@ -9,8 +9,10 @@ let running = false;
 
 const TOGGLES = [
   "clip_cursor", "adjust_cursor_speed", "hide_cursor", "scale_cursor",
-  "draw_fps", "hide_when_unfocused", "fg_performance", "hdr", "vrr",
+  "draw_fps", "draw_graph", "hide_when_unfocused", "fg_performance", "hdr", "vrr",
 ];
+const PREF_TOGGLES = ["auto_scale", "start_with_windows", "start_minimized", "close_to_tray", "check_updates"];
+const HOTKEYS = ["toggle_scale", "toggle_frame_gen", "cycle_scaler", "toggle_overlay"];
 const SELECTS = ["scaler", "scale_mode", "fit", "sync_mode", "frame_gen", "capture_api"];
 const CROP = ["left", "top", "right", "bottom"];
 
@@ -201,6 +203,10 @@ function renderProfiles() {
 
 async function reloadConfig() {
   config = await invoke("get_config");
+  if (!prefs) {
+    prefs = structuredClone(config.app);
+    renderPrefs();
+  }
   renderProfiles();
   renderWindows();
   updateProfileBadge();
@@ -229,6 +235,15 @@ async function pollStatus() {
     $("outFps").textContent = running && s.present_fps ? s.present_fps.toFixed(0) : "–";
     $("srcRes").textContent = running && s.src_width ? `${s.src_width}×${s.src_height}` : "–";
     $("dstRes").textContent = running && s.dst_width ? `${s.dst_width}×${s.dst_height}` : "–";
+    $("frameTime").textContent = running && s.frame_time_ms ? s.frame_time_ms.toFixed(2) + " ms" : "–";
+    $("latency").textContent = running && s.latency_ms ? s.latency_ms.toFixed(1) + " ms" : "–";
+    drawSpark(running ? s.frame_times : [], running && s.present_fps ? 1000 / s.present_fps : 0);
+    $("noticeBox").hidden = !(running && s.notice);
+    $("noticeBox").textContent = s.notice || "";
+    if (st.hotkey_ok && JSON.stringify(st.hotkey_ok) !== JSON.stringify(hotkeyOk)) {
+      hotkeyOk = st.hotkey_ok;
+      renderPrefs();
+    }
     $("gpuLine").textContent = running && s.gpu_name
       ? `Running on ${s.gpu_name} · ${s.capture_api || "WGC"}${s.hdr_active ? " · HDR" : ""}`
       : "";
@@ -255,8 +270,7 @@ async function pollStatus() {
     btn.classList.toggle("stop", running);
     btn.disabled = !running && !selected;
 
-    $("hotkeyHint").classList.toggle("bad", !st.hotkey_ok);
-    if (!st.hotkey_ok) $("hotkeyHint").textContent = "Hotkey Ctrl+Alt+S is used by another app";
+    $("hotkeyHint").classList.toggle("bad", st.hotkey_ok && st.hotkey_ok[0] === false);
   } catch (e) {
     console.error(e);
   }
@@ -265,9 +279,157 @@ async function pollStatus() {
 // ---------- wire up ----------
 $("refreshBtn").onclick = loadWindows;
 $("search").oninput = renderWindows;
-document.querySelectorAll(".settings select, .settings input").forEach((el) => {
+document.querySelectorAll(".settings select, .settings input:not(.pref)").forEach((el) => {
   el.addEventListener(el.type === "range" ? "input" : "change", onFormChange);
 });
+
+// ---------- app preferences + hotkeys ----------
+let prefs = null;
+let hotkeyOk = [];
+
+const KEY_NAMES = {
+  8: "Backspace", 9: "Tab", 13: "Enter", 19: "Pause", 20: "CapsLock", 27: "Esc", 32: "Space",
+  33: "PageUp", 34: "PageDown", 35: "End", 36: "Home", 37: "Left", 38: "Up", 39: "Right", 40: "Down",
+  45: "Insert", 46: "Delete", 96: "Num0", 97: "Num1", 98: "Num2", 99: "Num3", 100: "Num4",
+  101: "Num5", 102: "Num6", 103: "Num7", 104: "Num8", 105: "Num9", 106: "Num*", 107: "Num+",
+  109: "Num-", 110: "Num.", 111: "Num/", 186: ";", 187: "=", 188: ",", 189: "-", 190: ".",
+  191: "/", 192: "`", 219: "[", 220: "\\", 221: "]", 222: "'",
+};
+
+function keyName(code) {
+  if (KEY_NAMES[code]) return KEY_NAMES[code];
+  if (code >= 112 && code <= 135) return "F" + (code - 111);
+  if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90)) return String.fromCharCode(code);
+  return "Key " + code;
+}
+
+function hotkeyText(h) {
+  if (!h || !h.key) return "Not set";
+  const parts = [];
+  if (h.ctrl) parts.push("Ctrl");
+  if (h.alt) parts.push("Alt");
+  if (h.shift) parts.push("Shift");
+  if (h.win) parts.push("Win");
+  parts.push(keyName(h.key));
+  return parts.join(" + ");
+}
+
+function renderPrefs() {
+  if (!prefs) return;
+  PREF_TOGGLES.forEach((k) => ($(k).checked = !!prefs[k]));
+  document.querySelectorAll(".hk").forEach((b, i) => {
+    if (b.classList.contains("listening")) return;
+    const name = b.dataset.hk;
+    b.textContent = hotkeyText(prefs.hotkeys[name]);
+    const idx = HOTKEYS.indexOf(name);
+    b.classList.toggle("bad", hotkeyOk.length > idx && hotkeyOk[idx] === false);
+    b.title = b.classList.contains("bad") ? "Another app already uses this combination" : "";
+  });
+  const main = prefs.hotkeys.toggle_scale;
+  $("hotkeyHint").innerHTML = main && main.key
+    ? "Hotkey " + hotkeyText(main).split(" + ").map((p) => `<kbd>${p}</kbd>`).join("+")
+    : "";
+}
+
+async function savePrefs() {
+  try {
+    hotkeyOk = await invoke("save_prefs", { prefs });
+    renderPrefs();
+  } catch (e) {
+    toast("Couldn't save: " + e);
+  }
+}
+
+PREF_TOGGLES.forEach((k) => {
+  $(k).onchange = () => {
+    prefs[k] = $(k).checked;
+    savePrefs();
+  };
+});
+
+let listening = null;
+document.querySelectorAll(".hk").forEach((b) => {
+  b.onclick = () => {
+    if (listening) listening.classList.remove("listening");
+    listening = b;
+    b.classList.add("listening");
+    b.textContent = "Press keys…";
+  };
+});
+
+window.addEventListener("keydown", (e) => {
+  if (!listening) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const code = e.keyCode;
+  if ([16, 17, 18, 91, 92].includes(code)) return; // wait for a non-modifier key
+  const name = listening.dataset.hk;
+  if (code === 27) {
+    // cancel
+  } else if (code === 8 || code === 46) {
+    prefs.hotkeys[name] = { ctrl: false, alt: false, shift: false, win: false, key: 0 };
+  } else {
+    prefs.hotkeys[name] = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, win: e.metaKey, key: code };
+  }
+  listening.classList.remove("listening");
+  listening = null;
+  savePrefs();
+  renderPrefs();
+}, true);
+
+$("gfxSettingsBtn").onclick = () => invoke("open_graphics_settings");
+
+// ---------- updates ----------
+let update = null;
+async function checkForUpdate() {
+  if (!prefs || !prefs.check_updates) return;
+  try {
+    update = await invoke("check_update");
+  } catch (e) {
+    update = null;
+  }
+  $("updateBox").hidden = !update;
+  if (update) $("updateText").textContent = `Version ${update.version} is out`;
+}
+$("updateBtn").onclick = async () => {
+  if (!update) return;
+  $("updateBtn").disabled = true;
+  $("updateBtn").textContent = "Downloading…";
+  try {
+    await invoke("install_update", { url: update.url });
+  } catch (e) {
+    $("updateBtn").disabled = false;
+    $("updateBtn").textContent = "Update";
+    toast("Update failed: " + e);
+  }
+};
+
+// ---------- frame-time sparkline ----------
+function drawSpark(times, targetMs) {
+  const c = $("spark");
+  const g = c.getContext("2d");
+  const w = c.width, h = c.height;
+  g.clearRect(0, 0, w, h);
+  if (!times || !times.length) return;
+  const max = Math.max(targetMs * 3, ...times) * 1.1;
+  if (targetMs > 0) {
+    g.strokeStyle = "#afafaf55";
+    g.beginPath();
+    const ty = h - (targetMs / max) * h;
+    g.moveTo(0, ty);
+    g.lineTo(w, ty);
+    g.stroke();
+  }
+  g.strokeStyle = "#fece12";
+  g.lineWidth = 1.5;
+  g.beginPath();
+  times.forEach((t, i) => {
+    const x = (i / Math.max(times.length - 1, 1)) * w;
+    const y = h - (t / max) * h;
+    i ? g.lineTo(x, y) : g.moveTo(x, y);
+  });
+  g.stroke();
+}
 
 $("scaleBtn").onclick = async () => {
   if (running) {
@@ -292,6 +454,7 @@ $("saveProfileBtn").onclick = async () => {
 };
 
 (async function init() {
+  $("versionText").textContent = "v" + (await invoke("app_version"));
   await loadHardware();
   await reloadConfig();
   fillForm(settingsFor(null));
@@ -299,4 +462,6 @@ $("saveProfileBtn").onclick = async () => {
   pollStatus();
   setInterval(pollStatus, 500);
   setInterval(() => { if (!running) loadWindows(); }, 5000);
+  checkForUpdate();
+  setInterval(checkForUpdate, 6 * 60 * 60 * 1000);
 })();

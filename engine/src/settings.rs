@@ -141,6 +141,8 @@ pub struct Settings {
     pub max_frame_latency: u32,
     /// Show an FPS counter in the top-left corner of the overlay.
     pub draw_fps: bool,
+    /// Show a frame-time graph and the added latency under the FPS counter.
+    pub draw_graph: bool,
     /// Keep HDR games in HDR (FP16 scRGB pipeline) when the display has HDR on.
     pub hdr: bool,
     /// Present as a normal (non-layered) full-screen window so G-Sync / FreeSync and
@@ -190,6 +192,7 @@ impl Default for Settings {
             sync_mode: SyncMode::Off,
             max_frame_latency: 1,
             draw_fps: false,
+            draw_graph: false,
             hdr: false,
             vrr: false,
             clip_cursor: true,
@@ -226,6 +229,15 @@ pub struct Stats {
     pub hdr_active: bool,
     /// Capture API actually in use ("WGC" / "DXGI").
     pub capture_api: String,
+    /// Average time between presented frames (ms).
+    pub frame_time_ms: f32,
+    /// Recent frame times (ms), oldest first, for the UI graph.
+    pub frame_times: Vec<f32>,
+    /// Average time from a game frame arriving to it being on screen (ms). With frame
+    /// generation this includes the one-frame hold that interpolation needs.
+    pub latency_ms: f32,
+    /// Non-fatal setup advice (e.g. dual-GPU display wiring).
+    pub notice: Option<String>,
     pub gpu_name: String,
     pub last_error: Option<String>,
 }

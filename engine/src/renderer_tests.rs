@@ -424,3 +424,77 @@ fn frame_generation_moves_objects_halfway() {
         "t=1 should match the newest frame"
     );
 }
+
+/// The whole background scrolls 16 px while a HUD bar (with fine detail) stays put.
+/// Generated frames must show the HUD exactly as it is, not warped along with the scene.
+#[test]
+fn frame_generation_keeps_static_hud_crisp() {
+    let (device, ctx) = warp_device();
+    let mut renderer = Renderer::new(&device, &ctx, false).expect("renderer");
+    let (sw, sh) = (640u32, 360u32);
+    let hud = |x: u32, y: u32| -> Option<u8> {
+        // HUD: y 300..330, x 40..400, vertical 2-px stripes (like text).
+        if (300..330).contains(&y) && (40..400).contains(&x) {
+            Some(if (x / 2) % 2 == 0 { 250 } else { 20 })
+        } else {
+            None
+        }
+    };
+    let frame = |scroll: u32| {
+        let mut px = vec![0u8; (sw * sh * 4) as usize];
+        for y in 0..sh {
+            for x in 0..sw {
+                let i = ((y * sw + x) * 4) as usize;
+                let v = hud(x, y).unwrap_or_else(|| {
+                    // Scrolling textured scene.
+                    let sx = x + 1000 - scroll;
+                    (((sx / 8) * 37 + (y / 8) * 91) % 160 + 40) as u8
+                });
+                px[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        texture(
+            &device,
+            sw,
+            sh,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            Some(&px),
+            4,
+        )
+    };
+    let crop = Rect {
+        x: 0,
+        y: 0,
+        w: sw as i32,
+        h: sh as i32,
+    };
+    renderer.upload(&frame(0), crop, true).unwrap();
+    renderer.update_flow(false).unwrap();
+    renderer.upload(&frame(16), crop, true).unwrap();
+    renderer.update_flow(false).unwrap();
+    assert!(renderer.can_interpolate());
+
+    let (out, rtv) = output_target(&device, sw, sh, DXGI_FORMAT_B8G8R8A8_UNORM);
+    let settings = Settings {
+        scaler: ScalerKind::Off,
+        sharpness: 0.0,
+        ..Settings::default()
+    };
+    renderer
+        .render(&rtv, sw, sh, &settings, FrameSource::Interp(0.5))
+        .unwrap();
+
+    let mut worst = 0i32;
+    for y in (304..326).step_by(5) {
+        for x in (60..380).step_by(3) {
+            let want = hud(x, y).unwrap() as i32 * 3;
+            let got = brightness(&device, &ctx, &out, x, y) as i32;
+            worst = worst.max((want - got).abs());
+        }
+    }
+    assert!(
+        worst <= 30,
+        "HUD pixels changed by up to {worst} (sum of RGB) in the generated frame"
+    );
+}

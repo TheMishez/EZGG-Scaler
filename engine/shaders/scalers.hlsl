@@ -158,5 +158,31 @@ float4 PS_Fps(VSOut i) : SV_Target
     }
     uint bit = 14 - ((uint)y * 3 + col);
     bool on = (DIGITS[glyph] >> bit) & 1;
-    return on ? float4(float3(0.996, 0.808, 0.071) * uiScale, 1.0) : bg;  // EZGG yellow
+    // dstOffset.x selects the colour: 0 = EZGG yellow, 1 = EZGG grey.
+    float3 col = dstOffset.x > 0.5 ? float3(0.686, 0.686, 0.686) : float3(0.996, 0.808, 0.071);
+    return on ? float4(col * uiScale, 1.0) : bg;
+}
+
+// Frame-time graph. t0 = Count x 1 R32 texture of frame times (ms), oldest first.
+// srcSize.x = graph ceiling (ms), srcSize.y = count, rcasStops = target frame time line.
+Texture2D<float> graphData : register(t0);
+
+float4 PS_Graph(VSOut i) : SV_Target
+{
+    float4 bg = float4(0.0, 0.0, 0.0, 0.55);
+    uint count = max((uint)srcSize.y, 1u);
+    uint idx = min((uint)(i.uv.x * count), count - 1);
+    float ms = graphData.Load(int3(idx, 0, 0));
+    float level = (1.0 - i.uv.y) * srcSize.x;   // ms at this pixel row
+    float px = srcSize.x / dstSize.y;           // ms per pixel
+    if (rcasStops > 0 && abs(level - rcasStops) < px * 0.5)
+        return float4(float3(0.686, 0.686, 0.686) * uiScale, 0.9);  // target line
+    if (level <= ms)
+    {
+        // Spikes over twice the target turn red.
+        float3 col = (rcasStops > 0 && ms > 2.0 * rcasStops) ? float3(1.0, 0.3, 0.37)
+                                                              : float3(0.996, 0.808, 0.071);
+        return float4(col * uiScale, 1.0);
+    }
+    return bg;
 }

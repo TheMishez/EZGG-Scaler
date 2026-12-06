@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
     DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
-    DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_R32_FLOAT, DXGI_SAMPLE_DESC,
 };
 
 use crate::nis_coef::{COEF_SCALE, COEF_USM};
@@ -223,6 +223,7 @@ pub struct Renderer {
     stage: Option<Target>,
     mid: Option<Target>,
     flow: Option<FlowState>,
+    graph: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
 }
 
 impl Renderer {
@@ -292,6 +293,7 @@ impl Renderer {
             stage: None,
             mid: None,
             flow: None,
+            graph: None,
         })
     }
 
@@ -961,12 +963,21 @@ impl Renderer {
         unsafe { self.ctx.OMSetBlendState(None, None, 0xffff_ffff) };
     }
 
-    /// FPS counter box in the top-left corner. With `output` it shows "base/output".
-    pub fn draw_fps(&self, backbuffer: &ID3D11RenderTargetView, base: u32, output: Option<u32>) {
+    /// Number box at (x, y). With `second` it shows "first/second". `grey` picks the
+    /// EZGG grey instead of yellow. Returns the box height so callers can stack boxes.
+    pub fn draw_number(
+        &self,
+        backbuffer: &ID3D11RenderTargetView,
+        x: f32,
+        y: f32,
+        first: u32,
+        second: Option<u32>,
+        grey: bool,
+    ) -> f32 {
         let digits = |v: u32| v.max(1).ilog10() + 1;
-        let base = base.min(9999);
-        let na = digits(base);
-        let (b, nb) = match output {
+        let first = first.min(9999);
+        let na = digits(first);
+        let (b, nb) = match second {
             Some(o) => (o.min(9999), digits(o.min(9999))),
             None => (0, 0),
         };
@@ -975,7 +986,8 @@ impl Renderer {
         let w = (4 * glyphs + 1) as f32 * cell;
         let h = 7.0 * cell;
         self.set_params(Params {
-            src_size: [base as f32, na as f32],
+            src_size: [first as f32, na as f32],
+            dst_offset: [if grey { 1.0 } else { 0.0 }, 0.0],
             rcas_stops: b as f32,
             interp_t: nb as f32,
             ..self.base_params()
@@ -985,12 +997,81 @@ impl Renderer {
             let ctx = &self.ctx;
             ctx.OMSetBlendState(&self.blend, None, 0xffff_ffff);
             ctx.OMSetRenderTargets(Some(&[Some(backbuffer.clone())]), None);
-            ctx.RSSetViewports(Some(&[viewport(12.0, 12.0, w, h)]));
+            ctx.RSSetViewports(Some(&[viewport(x, y, w, h)]));
             ctx.PSSetShader(&self.ps["PS_Fps"], None);
             ctx.Draw(3, 0);
             ctx.OMSetBlendState(None, None, 0xffff_ffff);
             ctx.OMSetRenderTargets(None, None);
         }
+        h
+    }
+
+    /// Frame-time graph (bars, oldest on the left) with a target line.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_graph(
+        &mut self,
+        backbuffer: &ID3D11RenderTargetView,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        frame_times: &[f32],
+        target_ms: f32,
+    ) -> Result<()> {
+        const N: usize = 120;
+        if self.graph.is_none() {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: N as u32,
+                Height: 1,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_R32_FLOAT,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DYNAMIC,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut tex = None;
+            let mut srv = None;
+            unsafe {
+                self.device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+                self.device.CreateShaderResourceView(
+                    tex.as_ref().unwrap(),
+                    None,
+                    Some(&mut srv),
+                )?;
+            }
+            self.graph = Some((tex.unwrap(), srv.unwrap()));
+        }
+        let (tex, srv) = self.graph.clone().unwrap();
+        let mut data = [0f32; N];
+        let take = frame_times.len().min(N);
+        data[N - take..].copy_from_slice(&frame_times[frame_times.len() - take..]);
+        let ceiling = (target_ms * 3.0)
+            .max(data.iter().cloned().fold(0.0, f32::max) * 1.1)
+            .max(1.0);
+        unsafe {
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx
+                .Map(&tex, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+            std::ptr::copy_nonoverlapping(data.as_ptr(), mapped.pData as *mut f32, N);
+            self.ctx.Unmap(&tex, 0);
+        }
+        self.set_params(Params {
+            src_size: [ceiling, N as f32],
+            dst_size: [w, h],
+            rcas_stops: target_ms,
+            ..self.base_params()
+        });
+        self.bind_pixel_pipeline();
+        unsafe { self.ctx.OMSetBlendState(&self.blend, None, 0xffff_ffff) };
+        self.draw(backbuffer, x, y, w as u32, h as u32, "PS_Graph", &srv);
+        unsafe { self.ctx.OMSetBlendState(None, None, 0xffff_ffff) };
+        Ok(())
     }
 
     fn base_params(&self) -> Params {

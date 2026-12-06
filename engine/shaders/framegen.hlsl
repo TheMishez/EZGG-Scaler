@@ -221,22 +221,56 @@ void CS_Smooth(uint3 id : SV_DispatchThreadID)
 Texture2D<float4> fgCurr : register(t1);
 Texture2D<float2> fgFlow : register(t2);
 
+float3 WarpPrev(float2 uv, float2 duv, float t) { return src.SampleLevel(linearSampler, uv - t * duv, 0).rgb; }
+float3 WarpCurr(float2 uv, float2 duv, float t) { return fgCurr.SampleLevel(linearSampler, uv + (1.0 - t) * duv, 0).rgb; }
+
 float4 PS_Interp(VSOut i) : SV_Target
 {
     float t = interpT;
-    // Flow in source pixels (stored in flow-level pixels).
-    float2 F = fgFlow.SampleLevel(linearSampler, i.uv, 0) * flowScale;
-    float2 duv = F / srcSize;
+    float2 uv = i.uv;
 
-    float3 A = src.SampleLevel(linearSampler, i.uv - t * duv, 0).rgb;            // from previous
-    float3 B = fgCurr.SampleLevel(linearSampler, i.uv + (1.0 - t) * duv, 0).rgb; // from current
+    // 1) Static pixels (HUD, crosshair, scoreboards, UI): identical in both frames ->
+    //    show them untouched so they never wobble or smear.
+    float3 p0 = src.SampleLevel(pointSampler, uv, 0).rgb;
+    float3 c0 = fgCurr.SampleLevel(pointSampler, uv, 0).rgb;
+    float staticDiff = abs(Luma(p0) - Luma(c0));
 
-    // Where the two warped frames agree, blend them by time. Where they disagree
-    // (something appeared/disappeared), trust the frame that's closer in time.
-    float diff = abs(Luma(A) - Luma(B));
-    float agree = 1.0 - smoothstep(0.04, 0.15, diff);
+    // 2) Motion: the flow field is defined on the current frame, so at object edges the
+    //    vector under this pixel can belong to the wrong object. Try the vector here and
+    //    the vectors found where it points in each frame, and keep whichever makes the
+    //    two warped frames agree best.
+    float2 F0 = fgFlow.SampleLevel(linearSampler, uv, 0) * flowScale;
+    float2 d0 = F0 / srcSize;
+    float2 F1 = fgFlow.SampleLevel(linearSampler, uv - t * d0, 0) * flowScale;
+    float2 F2 = fgFlow.SampleLevel(linearSampler, uv + (1.0 - t) * d0, 0) * flowScale;
+
+    float2 cands[3] = { F0, F1, F2 };
+    float bestErr = 1e9;
+    float3 A = p0;
+    float3 B = c0;
+    [unroll] for (int k = 0; k < 3; k++)
+    {
+        float2 d = cands[k] / srcSize;
+        float3 a = WarpPrev(uv, d, t);
+        float3 b = WarpCurr(uv, d, t);
+        float err = abs(Luma(a) - Luma(b)) + 0.002 * length(cands[k] - F0);
+        if (err < bestErr)
+        {
+            bestErr = err;
+            A = a;
+            B = b;
+        }
+    }
+
+    // 3) Where the warped frames agree, blend by time. Where they don't (something was
+    //    revealed or covered), use the frame that's closer in time.
+    float agree = 1.0 - smoothstep(0.04, 0.15, bestErr);
     float3 blended = lerp(A, B, t);
     float3 nearest = t < 0.5 ? A : B;
     float3 c = lerp(nearest, blended, agree);
+
+    // Static pixels win when there's essentially no motion here.
+    float still = (1.0 - smoothstep(0.002, 0.01, staticDiff)) * (1.0 - smoothstep(1.0, 4.0, length(F0)));
+    c = lerp(c, lerp(p0, c0, t), still);
     return float4(OutClamp(c), 1.0);
 }

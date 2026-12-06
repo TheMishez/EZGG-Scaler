@@ -148,3 +148,17 @@ pub fn output_is_hdr(output: &IDXGIOutput) -> bool {
         .map(|d| d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
         .unwrap_or(false)
 }
+
+/// (LowPart, HighPart) of an adapter's LUID — identifies a GPU across APIs.
+pub fn adapter_luid(adapter: &IDXGIAdapter1) -> Option<(u32, i32)> {
+    let d = unsafe { adapter.GetDesc1() }.ok()?;
+    Some((d.AdapterLuid.LowPart, d.AdapterLuid.HighPart))
+}
+
+/// LUID and name of the GPU a device runs on.
+pub fn device_adapter(device: &ID3D11Device) -> Option<((u32, i32), String)> {
+    let dxgi: windows::Win32::Graphics::Dxgi::IDXGIDevice = device.cast().ok()?;
+    let adapter: IDXGIAdapter1 = unsafe { dxgi.GetAdapter() }.ok()?.cast().ok()?;
+    let name = adapter_name(&adapter).map(|(n, _)| n).unwrap_or_default();
+    Some((adapter_luid(&adapter)?, name))
+}

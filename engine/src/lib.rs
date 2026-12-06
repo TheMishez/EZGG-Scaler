@@ -38,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub use device::{list_gpus, GpuInfo};
-pub use hotkey::spawn_hotkey;
+pub use hotkey::{set_autostart, Hotkey, HotkeyManager};
 pub use settings::{
     CaptureApi, Crop, FitMode, FrameGen, ScaleMode, ScalerKind, Settings, Stats, SyncMode,
 };
@@ -145,6 +145,11 @@ impl Engine {
 
     pub fn stats(&self) -> Stats {
         self.shared.stats.lock().unwrap().clone()
+    }
+
+    /// Settings of the current session (or the last one).
+    pub fn settings(&self) -> Settings {
+        self.shared.settings.lock().unwrap().clone()
     }
 }
 
@@ -362,6 +367,28 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
         stats.hdr_active = hdr;
         stats.capture_api = if dxgi_output.is_some() { "DXGI" } else { "WGC" }.into();
     }
+    // Dual-GPU advice: the display should hang off the GPU that EZGG Scaler runs on,
+    // otherwise every output frame is copied across PCIe.
+    let mut notice = None;
+    if settings.capture_api == CaptureApi::Dxgi && settings.gpu >= 0 {
+        notice = Some(
+            "DXGI capture always runs on the GPU driving the game's display, so Preferred GPU \
+             is ignored. Use WGC capture for dual-GPU setups."
+                .to_string(),
+        );
+    } else if let (Some((our_luid, our_name)), Some((out_adapter, _))) = (
+        device::device_adapter(&device),
+        device::find_output(out_monitor),
+    ) {
+        if device::adapter_luid(&out_adapter) != Some(our_luid) {
+            notice = Some(format!(
+                "EZGG Scaler is running on {our_name}, but the output display is plugged into a \
+                 different GPU. For dual-GPU frame generation, connect the monitor to {our_name}."
+            ));
+        }
+    }
+    shared.stats.lock().unwrap().notice = notice;
+
     let dxgi1 = device.cast::<IDXGIDevice1>().ok();
     let mut latency = 0u32;
 
@@ -397,6 +424,13 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
     let mut last_real: Option<Instant> = None;
     let mut avg_dt = Duration::from_millis(16);
     let mut fg_was_on = false;
+
+    // Frame-time graph + latency.
+    let mut frame_times: VecDeque<f32> = VecDeque::with_capacity(121);
+    let mut last_present: Option<Instant> = None;
+    let mut pending_arrival: Option<Instant> = None;
+    let mut latency_ms = 0f32;
+    let target_ms = 1000.0 / refresh.max(1) as f32;
 
     let mut presented = 0u32;
     let mut window_start = Instant::now();
@@ -479,6 +513,7 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
                 );
                 renderer.upload(&frame.texture, crop, fg_on)?;
                 drop(frame); // hand the buffer back to the capture pool ASAP
+                pending_arrival = Some(Instant::now());
                 {
                     let mut stats = shared.stats.lock().unwrap();
                     stats.src_width = crop.w as u32;
@@ -584,13 +619,46 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
                     renderer.draw_cursor(overlay.rtv(), x, y, cw, ch, srv);
                 }
             }
+            let mut oy = 12.0;
             if settings.draw_fps {
                 let output = if fg_on { Some(shown_fps.1) } else { None };
-                renderer.draw_fps(overlay.rtv(), shown_fps.0, output);
+                oy +=
+                    renderer.draw_number(overlay.rtv(), 12.0, oy, shown_fps.0, output, false) + 4.0;
+            }
+            if settings.draw_graph {
+                oy += renderer.draw_number(
+                    overlay.rtv(),
+                    12.0,
+                    oy,
+                    latency_ms.round() as u32,
+                    None,
+                    true,
+                ) + 4.0;
+                let times: Vec<f32> = frame_times.iter().copied().collect();
+                renderer.draw_graph(overlay.rtv(), 12.0, oy, 240.0, 60.0, &times, target_ms)?;
             }
             overlay.present(settings.sync_mode)?;
             presented += 1;
             last_cursor = cursor_key;
+
+            let now = Instant::now();
+            if let Some(prev) = last_present {
+                frame_times.push_back((now - prev).as_secs_f32() * 1000.0);
+                if frame_times.len() > 120 {
+                    frame_times.pop_front();
+                }
+            }
+            last_present = Some(now);
+            if src == FrameSource::Current {
+                if let Some(arrived) = pending_arrival.take() {
+                    let ms = (now - arrived).as_secs_f32() * 1000.0;
+                    latency_ms = if latency_ms == 0.0 {
+                        ms
+                    } else {
+                        latency_ms * 0.9 + ms * 0.1
+                    };
+                }
+            }
 
             let mut stats = shared.stats.lock().unwrap();
             stats.dst_width = dst.w as u32;
@@ -603,6 +671,13 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
             let mut stats = shared.stats.lock().unwrap();
             stats.capture_fps = capture.take_arrived() as f32 / secs;
             stats.present_fps = presented as f32 / secs;
+            stats.frame_times = frame_times.iter().copied().collect();
+            stats.frame_time_ms = if frame_times.is_empty() {
+                0.0
+            } else {
+                frame_times.iter().sum::<f32>() / frame_times.len() as f32
+            };
+            stats.latency_ms = latency_ms;
             // The on-screen counter shows the game's real frame rate (and output with FG).
             shown_fps = (
                 stats.capture_fps.round() as u32,

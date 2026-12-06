@@ -116,6 +116,7 @@ pub const PIXEL_SHADERS: &[(Source, &str)] = &[
     (Source::Scalers, "PS_Copy"),
     (Source::Scalers, "PS_Cursor"),
     (Source::Scalers, "PS_Fps"),
+    (Source::Scalers, "PS_Graph"),
     (Source::FsrEasu, "PS_Easu"),
     (Source::FsrRcas, "PS_Rcas"),
     (Source::Xbr, "PS_Xbr"),
