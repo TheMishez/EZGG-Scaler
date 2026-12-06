@@ -7,7 +7,7 @@
 <meta name="description" content="EZGG Scaler: free upscaling and frame generation for any windowed game on Windows, by EZGGco. FSR, NIS, Anime4K and more, plus up to 4x frame generation.">
 <meta property="og:title" content="EZGG Scaler – Download">
 <meta property="og:description" content="Upscale any windowed game to full screen and multiply your frame rate. Free for Windows, by EZGGco.">
-<meta property="og:image" content="https://themishez.github.io/ezgg-scaler/screenshots/scaler-ui.jpg">
+<meta property="og:image" content="https://themishez.github.io/EZGG-Scaler/screenshots/scaler-ui.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.png" type="image/png">
 <style>
@@ -86,7 +86,7 @@
     <div class="brand"><img src="ezgg-logo.png" alt="EZGG">SCALER</div>
     <nav>
       <a href="#download">Download</a><a href="#features">Features</a><a href="#how">How it works</a><a href="#install">Install</a>
-      <a href="https://github.com/TheMishez/ezgg-scaler">GitHub</a>
+      <a href="https://github.com/TheMishez/EZGG-Scaler">GitHub</a>
     </nav>
   </div>
 </header>
@@ -109,7 +109,7 @@
           <li>11 scaling types: FSR, NIS, Anime4K, xBR, Lanczos, Integer and more</li><li>Frame generation X2, X3, X4 or Adaptive to a target FPS</li><li>Sharpening, crop, cursor fixes and live stats</li><li>Profiles load on their own for each game</li><li>Settings apply live, no restart</li>
         </ul>
         <span class="sp"></span>
-        <a class="btn y" id="dl-btn" href="https://github.com/TheMishez/ezgg-scaler/releases/latest"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Download EZGG Scaler</a>
+        <a class="btn y" id="dl-btn" href="https://github.com/TheMishez/EZGG-Scaler/releases/latest"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Download EZGG Scaler</a>
         <div class="meta" id="dl-meta"></div>
       </div>
       <div class="shot"><img src="screenshots/scaler-ui.jpg" alt="EZGG Scaler scaling Counter-Strike 2 from 1280×720 to 2560×1440 with frame generation X2" width="1280" height="800"></div>
@@ -117,7 +117,7 @@
 
     <div class="note">
       <svg viewBox="0 0 24 24"><path d="M12 3l9 16H3zM12 10v4M12 17h.01"/></svg>
-      <div><b>Windows 10 (1903+) or 11, 64-bit, with a DirectX 11 GPU from NVIDIA, AMD or Intel.</b> The installer isn't code-signed yet, so Windows SmartScreen may say "Windows protected your PC". Click <b>More info → Run anyway</b>. Only download it from this page, ezggco.com or the official <a href="https://github.com/TheMishez/ezgg-scaler">GitHub repo</a>.</div>
+      <div><b>Windows 10 (1903+) or 11, 64-bit, with a DirectX 11 GPU from NVIDIA, AMD or Intel.</b> The installer isn't code-signed yet, so Windows SmartScreen may say "Windows protected your PC". Click <b>More info → Run anyway</b>. Only download it from this page, ezggco.com or the official <a href="https://github.com/TheMishez/EZGG-Scaler">GitHub repo</a>.</div>
     </div>
   </section>
 
@@ -170,9 +170,9 @@
 <footer>
   <div class="wrap">
     <span>&copy; EZGGco &middot; Not affiliated with Lossless Scaling</span>
-    <a href="https://github.com/TheMishez/ezgg-scaler">Source code</a>
-    <a href="https://github.com/TheMishez/ezgg-scaler/releases">All releases</a>
-    <a href="https://github.com/TheMishez/ezgg-scaler/issues">Report a problem</a>
+    <a href="https://github.com/TheMishez/EZGG-Scaler">Source code</a>
+    <a href="https://github.com/TheMishez/EZGG-Scaler/releases">All releases</a>
+    <a href="https://github.com/TheMishez/EZGG-Scaler/issues">Report a problem</a>
     
     <a href="https://ezggco.com/downloads#ezgg-scaler">ezggco.com</a>
   </div>
@@ -183,7 +183,7 @@
   // Without JavaScript, or if GitHub can't be reached, it opens the release page instead.
   (function () {
     function mb(n) { return (n / 1048576).toFixed(n > 1048576 * 10 ? 0 : 1) + ' MB'; }
-    fetch('https://api.github.com/repos/TheMishez/ezgg-scaler/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
+    fetch('https://api.github.com/repos/TheMishez/EZGG-Scaler/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
       .then(function (rel) {
         var v = (rel.tag_name || '').replace(/^v/i, '');
