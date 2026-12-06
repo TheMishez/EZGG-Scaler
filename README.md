@@ -6,24 +6,25 @@ Run your game in a smaller window (for example 1280×720), press **Ctrl + Alt + 
 captures it, upscales it on your GPU and shows it full screen on top, with mouse clicks passing
 straight through to the game.
 
-## Features (v0.1)
+## Features
 
 | | |
 |---|---|
-| **Scaling types** | FSR 1 (AMD EASU), Lanczos-3 (anti-ringing), Bicubic, Bilinear, Sharp Bilinear, Integer, Nearest Neighbour |
-| **Sharpening** | AMD FSR RCAS with a 0–100% slider, works with every scaling type |
-| **Fit** | Keep aspect ratio (letterboxed) or stretch to fill. Integer always uses whole-number scales |
-| **Capture** | Windows Graphics Capture: no yellow border on Windows 11, crops to the game's client area automatically, follows window resizes |
-| **Mouse** | Scaled cursor (real one hidden), cursor locked to the game window |
-| **Latency** | Newest-frame-only capture, frame latency 1, V-Sync off with tearing allowed by default |
-| **Quality of life** | Per-game profiles that load automatically (by .exe), pauses when you alt-tab, live FPS/resolution stats, settings apply live while scaling |
+| **Scaling types** | FSR 1 (AMD), NIS (NVIDIA), Anime4K CNN, xBR, Lanczos-3, Bicubic, Bilinear, Sharp Bilinear, Integer, Nearest Neighbor, Off |
+| **Frame generation** | X2 / X3 / X4 / Adaptive (target FPS), GPU optical flow + motion-compensated interpolation, performance mode |
+| **Sharpening** | AMD FSR RCAS 0–100% (NIS uses its own built-in sharpening) |
+| **Mode** | Auto (aspect ratio / fullscreen) or Custom scale factor |
+| **Capture** | WGC (window, no yellow border on Win 11) or DXGI Desktop Duplication, queue target, auto + manual crop |
+| **Rendering** | Sync modes (Off/Default/Vsync/½/⅓), max frame latency, Draw FPS (base/output), HDR (scRGB FP16), G-Sync/FreeSync mode (beta) |
+| **Cursor** | Clip, adjust speed, hide, scale |
+| **GPU & display** | Preferred GPU, output display |
+| **Quality of life** | Per-game profiles (auto-load by .exe), pause when alt-tabbed, live stats, settings apply live, never black-screens if the game stops sending frames |
 
 ## Roadmap
 
-- **v0.2** – Frame generation (2×/3×/4× + adaptive), built from scratch on compute-shader optical flow
-- NVIDIA Image Scaling (NIS), Anime4K, xBR
-- Desktop Duplication capture option, HDR, multi-monitor output selection
-- Cursor speed matching, custom hotkeys, FPS overlay, dual-GPU (render on one GPU, scale on another)
+- Dual-GPU frame generation (render on one GPU, generate on another)
+- Custom hotkeys, cursor speed matching for raw-input-less games
+- Frame generation quality: occlusion masks, HUD detection
 
 ## Building
 
