@@ -147,16 +147,16 @@ impl Overlay {
         let mut rtv = None;
         unsafe { device.CreateRenderTargetView(&back, None, Some(&mut rtv))? };
 
-        let mut overlay = Self {
+        // Starts hidden: it only appears once the game is actually sending frames,
+        // so a capture problem can never leave you staring at a black screen.
+        Ok(Self {
             hwnd,
             rect,
             swapchain,
             rtv,
             tearing,
             visible: false,
-        };
-        overlay.set_visible(true);
-        Ok(overlay)
+        })
     }
 
     pub fn rtv(&self) -> &ID3D11RenderTargetView {

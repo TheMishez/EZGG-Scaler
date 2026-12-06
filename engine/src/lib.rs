@@ -299,6 +299,8 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
     let mut last_cursor: Option<(i32, i32)> = None;
     let mut scale_x = 1.0f32;
     let mut shown_fps = 0u32;
+    let mut last_frame: Option<Instant> = None;
+    let started = Instant::now();
 
     let mut presented = 0u32;
     let mut window_start = Instant::now();
@@ -323,11 +325,17 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
 
         let fg = unsafe { GetForegroundWindow() };
         let focused = fg == game || fg == overlay.hwnd;
-        let show = !win::is_minimized(game) && (focused || !settings.hide_when_unfocused);
-        overlay.set_visible(show);
+        // Only cover the screen while frames are really arriving (and something is drawn).
+        let receiving = last_frame
+            .map(|t| t.elapsed() < Duration::from_millis(1500))
+            .unwrap_or(false);
+        let wanted = !win::is_minimized(game) && (focused || !settings.hide_when_unfocused);
+        let show = wanted && (receiving || last_frame.is_none());
+        overlay.set_visible(wanted && receiving && renderer.has_frame());
 
         let client = win::client_rect_screen(game);
-        let active = show && focused;
+        // Only take over the mouse while the overlay is actually on screen.
+        let active = overlay.is_visible() && focused;
         cursor.update(
             if active && settings.clip_cursor {
                 client
@@ -346,6 +354,7 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
         let wait = Duration::from_millis(if show { 4 } else { 100 });
         let mut redraw = false;
         if let Some(frame) = capture.next_frame(wait)? {
+            last_frame = Some(Instant::now());
             if show {
                 let crop = apply_user_crop(
                     crop_rect(client, win::frame_bounds(game), frame.width, frame.height),

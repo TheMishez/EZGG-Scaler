@@ -30,6 +30,7 @@ const STATE_TEXT = {
   waiting: "Starting…",
   scaling: "Scaling",
   paused: "Paused (game not focused)",
+  no_frames: "No picture from the game",
   error: "Error",
 };
 
@@ -212,8 +213,19 @@ async function pollStatus() {
     const err = $("errorBox");
     err.hidden = !(state === "error" && s.last_error);
     err.textContent = s.last_error || "";
-    $("tipBox").hidden = !(running && s.src_width && s.dst_width &&
-      s.src_width >= s.dst_width && s.src_height >= s.dst_height);
+    const tip = $("tipBox");
+    if (running && state === "no_frames") {
+      tip.innerHTML = "The game isn't sending any frames, so the overlay is staying hidden. " +
+        "Set the game's display mode to <b>Windowed</b> (exclusive Fullscreen can't be captured), then scale again.";
+      tip.hidden = false;
+    } else if (running && s.src_width && s.dst_width &&
+      s.src_width >= s.dst_width && s.src_height >= s.dst_height) {
+      tip.innerHTML = "Your game is already at full screen resolution, so there's nothing to upscale. " +
+        "In the game, pick <b>Windowed</b> (not Fullscreen Windowed) at a lower resolution like 1280×720, then scale again.";
+      tip.hidden = false;
+    } else {
+      tip.hidden = true;
+    }
 
     const btn = $("scaleBtn");
     btn.textContent = running ? "Stop" : "Scale";
