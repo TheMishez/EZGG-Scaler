@@ -337,7 +337,21 @@ impl Renderer {
                 return Ok(dst);
             }
 
-            // Pass 1: scale.
+            // Pass 1: scale into the intermediate texture.
+            self.set_params(Params {
+                src_size: [src_w as f32, src_h as f32],
+                dst_size: [dw as f32, dh as f32],
+                dst_offset: [0.0, 0.0],
+                rcas_stops: 0.0,
+                _pad: 0.0,
+            });
+            ctx.OMSetRenderTargets(Some(&[Some(mid_rtv)]), None);
+            ctx.RSSetViewports(Some(&[viewport(0.0, 0.0, dw as f32, dh as f32)]));
+            ctx.PSSetShader(&self.ps[scaler_ps], None);
+            ctx.PSSetShaderResources(0, Some(&[Some(src_srv)]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&[None]));
+
             // Pass 2: sharpen into the letterboxed back buffer.
             ctx.ClearRenderTargetView(backbuffer, &black);
             self.set_params(Params {
