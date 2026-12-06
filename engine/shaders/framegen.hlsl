@@ -231,9 +231,18 @@ float4 PS_Interp(VSOut i) : SV_Target
 
     // 1) Static pixels (HUD, crosshair, scoreboards, UI): identical in both frames ->
     //    show them untouched so they never wobble or smear.
+    //    A pixel counts as static when it and its 8 neighbours are unchanged, which keeps
+    //    UI exact even right next to a moving scene (where motion vectors blend).
     float3 p0 = src.SampleLevel(pointSampler, uv, 0).rgb;
     float3 c0 = fgCurr.SampleLevel(pointSampler, uv, 0).rgb;
-    float staticDiff = abs(Luma(p0) - Luma(c0));
+    float staticDiff = 0;
+    int2 ip = int2(uv * srcSize);
+    [unroll] for (int sy = -1; sy <= 1; sy++)
+        [unroll] for (int sx = -1; sx <= 1; sx++)
+        {
+            int2 q = clamp(ip + int2(sx, sy), int2(0, 0), int2(srcSize) - 1);
+            staticDiff = max(staticDiff, abs(Luma(src.Load(int3(q, 0)).rgb) - Luma(fgCurr.Load(int3(q, 0)).rgb)));
+        }
 
     // 2) Motion: the flow field is defined on the current frame, so at object edges the
     //    vector under this pixel can belong to the wrong object. Try the vector here and
@@ -269,8 +278,8 @@ float4 PS_Interp(VSOut i) : SV_Target
     float3 nearest = t < 0.5 ? A : B;
     float3 c = lerp(nearest, blended, agree);
 
-    // Static pixels win when there's essentially no motion here.
-    float still = (1.0 - smoothstep(0.002, 0.01, staticDiff)) * (1.0 - smoothstep(1.0, 4.0, length(F0)));
+    // Static pixels win.
+    float still = 1.0 - smoothstep(0.002, 0.01, staticDiff);
     c = lerp(c, lerp(p0, c0, t), still);
     return float4(OutClamp(c), 1.0);
 }
