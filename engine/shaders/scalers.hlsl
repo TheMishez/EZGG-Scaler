@@ -136,5 +136,5 @@ float4 PS_Fps(VSOut i) : SV_Target
     uint digit = (value / div) % 10;
     uint bit = 14 - ((uint)y * 3 + col);
     bool on = (DIGITS[digit] >> bit) & 1;
-    return on ? float4(0.0, 0.898, 0.627, 1.0) : bg;
+    return on ? float4(0.996, 0.808, 0.071, 1.0) : bg;  // EZGG yellow
 }
