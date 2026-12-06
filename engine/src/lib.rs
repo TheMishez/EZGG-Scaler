@@ -6,13 +6,17 @@
 
 mod capture;
 mod cursor;
+mod device;
+mod dxgi_capture;
 mod hotkey;
+mod nis_coef;
 mod overlay;
 mod renderer;
 pub mod settings;
 mod shaders;
 pub mod win;
 
+use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,6 +26,7 @@ use std::time::{Duration, Instant};
 use windows::core::{Interface, Result};
 use windows::Win32::Foundation::{E_FAIL, RECT};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice1;
+use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -32,15 +37,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETMOUSESPEED, SPI_SETMOUSESPEED, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
+pub use device::{list_gpus, GpuInfo};
 pub use hotkey::spawn_hotkey;
-pub use renderer::{list_gpus, GpuInfo};
-pub use settings::{Crop, FitMode, ScaleMode, ScalerKind, Settings, Stats, SyncMode};
+pub use settings::{
+    CaptureApi, Crop, FitMode, FrameGen, ScaleMode, ScalerKind, Settings, Stats, SyncMode,
+};
 pub use win::{foreground_window, list_displays, list_windows, DisplayInfo, WindowInfo};
 
 use capture::Capture;
 use cursor::CursorTracker;
+use dxgi_capture::DupCapture;
 use overlay::Overlay;
-use renderer::{create_device, Renderer};
+use renderer::{FrameSource, Renderer};
 use win::{hwnd_from, Rect};
 
 pub(crate) fn err(msg: impl AsRef<str>) -> windows::core::Error {
@@ -237,6 +245,48 @@ impl Drop for CursorGuard {
     }
 }
 
+/// Restores the Windows timer resolution when the session ends.
+struct TimerResolution;
+
+impl TimerResolution {
+    fn high() -> Self {
+        unsafe {
+            timeBeginPeriod(1);
+        }
+        TimerResolution
+    }
+}
+
+impl Drop for TimerResolution {
+    fn drop(&mut self) {
+        unsafe {
+            timeEndPeriod(1);
+        }
+    }
+}
+
+/// Either capture API behind one interface.
+enum CaptureSource {
+    Wgc(Capture),
+    Dxgi(DupCapture),
+}
+
+impl CaptureSource {
+    fn next_frame(&mut self, timeout: Duration) -> Result<Option<capture::Frame>> {
+        match self {
+            CaptureSource::Wgc(c) => c.next_frame(timeout),
+            CaptureSource::Dxgi(d) => d.next_frame(timeout.as_millis() as u32),
+        }
+    }
+
+    fn take_arrived(&mut self) -> u32 {
+        match self {
+            CaptureSource::Wgc(c) => c.take_arrived(),
+            CaptureSource::Dxgi(d) => d.take_arrived(),
+        }
+    }
+}
+
 fn run(game_raw: i64, shared: &Shared) -> Result<()> {
     unsafe {
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -262,25 +312,17 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    if !Capture::is_supported() {
-        return Err(err(
-            "Windows Graphics Capture isn't available (needs Windows 10 1903 or newer)",
-        ));
-    }
     unsafe {
         if win::is_minimized(game) {
             let _ = ShowWindow(game, SW_RESTORE);
         }
         let _ = SetForegroundWindow(game);
     }
+    let _timer = TimerResolution::high();
 
     let mut settings = shared.settings.lock().unwrap().clone();
-    let (device, ctx, gpu_name) = create_device(settings.gpu)?;
-    shared.stats.lock().unwrap().gpu_name = gpu_name;
-    let dxgi1 = device.cast::<IDXGIDevice1>().ok();
-    let mut latency = 0u32;
 
-    let mut renderer = Renderer::new(&device, &ctx)?;
+    // Where the scaled image goes.
     let mon = if settings.output_display >= 0 {
         win::list_displays()
             .into_iter()
@@ -290,17 +332,71 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
     } else {
         win::monitor_rect(game)
     };
-    let mut overlay = Overlay::new(&device, mon)?;
+    let out_monitor = win::hmonitor_for_rect(mon);
+    let refresh = win::monitor_refresh(out_monitor);
 
-    // We draw the cursor ourselves, so WGC must never bake it into the frame.
-    let mut capture = Capture::new(&device, game, false)?;
+    // DXGI capture has to run on the GPU that drives the game's monitor.
+    let dxgi_output = if settings.capture_api == CaptureApi::Dxgi {
+        let found = device::find_output(win::hmonitor(game));
+        if found.is_none() {
+            return Err(err(
+                "DXGI capture couldn't find the game's display. Try WGC.",
+            ));
+        }
+        found
+    } else {
+        None
+    };
+    let (device, ctx, gpu_name) = match &dxgi_output {
+        Some((adapter, _)) => device::create_device_on(adapter)?,
+        None => device::create_device(settings.gpu)?,
+    };
+    // HDR only when asked for *and* Windows HDR is on for the output display.
+    let hdr = settings.hdr
+        && device::find_output(out_monitor)
+            .map(|(_, o)| device::output_is_hdr(&o))
+            .unwrap_or(false);
+    {
+        let mut stats = shared.stats.lock().unwrap();
+        stats.gpu_name = gpu_name;
+        stats.hdr_active = hdr;
+        stats.capture_api = if dxgi_output.is_some() { "DXGI" } else { "WGC" }.into();
+    }
+    let dxgi1 = device.cast::<IDXGIDevice1>().ok();
+    let mut latency = 0u32;
+
+    let mut renderer = Renderer::new(&device, &ctx, hdr)?;
+    let mut overlay = Overlay::new(&device, mon, hdr, settings.vrr, game)?;
+
+    // We draw the cursor ourselves, so capture must never bake it into the frame.
+    let mut capture = match dxgi_output {
+        Some((_, output)) => {
+            overlay.exclude_from_capture();
+            CaptureSource::Dxgi(DupCapture::new(&device, &output, hdr)?)
+        }
+        None => {
+            if !Capture::is_supported() {
+                return Err(err(
+                    "Windows Graphics Capture isn't available (needs Windows 10 1903 or newer)",
+                ));
+            }
+            let buffers = settings.queue_target.clamp(1, 3) as i32 + 1;
+            CaptureSource::Wgc(Capture::new(&device, game, false, hdr, buffers)?)
+        }
+    };
     let mut cursor = CursorGuard::new();
     let mut tracker = CursorTracker::default();
     let mut last_cursor: Option<(i32, i32)> = None;
     let mut scale_x = 1.0f32;
-    let mut shown_fps = 0u32;
+    let mut shown_fps = (0u32, 0u32);
     let mut last_frame: Option<Instant> = None;
     let started = Instant::now();
+
+    // Frame generation pacing.
+    let mut schedule: VecDeque<(Instant, FrameSource)> = VecDeque::new();
+    let mut last_real: Option<Instant> = None;
+    let mut avg_dt = Duration::from_millis(16);
+    let mut fg_was_on = false;
 
     let mut presented = 0u32;
     let mut window_start = Instant::now();
@@ -325,7 +421,7 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
 
         let fg = unsafe { GetForegroundWindow() };
         let focused = fg == game || fg == overlay.hwnd;
-        // Only cover the screen while frames are really arriving (and something is drawn).
+        // Only cover the screen while frames are really arriving.
         let receiving = last_frame
             .map(|t| t.elapsed() < Duration::from_millis(1500))
             .unwrap_or(false);
@@ -333,6 +429,14 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
         let starting = last_frame.is_none() && started.elapsed() < Duration::from_secs(2);
         let show = wanted && (receiving || starting);
         overlay.set_visible(show);
+
+        let fg_on = settings.frame_gen != FrameGen::Off && show;
+        if fg_on != fg_was_on {
+            renderer.reset_history();
+            schedule.clear();
+            last_real = None;
+            fg_was_on = fg_on;
+        }
 
         let client = win::client_rect_screen(game);
         // Only take over the mouse while the overlay is actually on screen.
@@ -351,23 +455,99 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
             },
         );
 
-        // Short wait so cursor movement stays smooth even when the game image is static.
-        let wait = Duration::from_millis(if show { 4 } else { 100 });
-        let mut redraw = false;
+        // Wait for the game, but never past the next scheduled (generated) frame.
+        let now = Instant::now();
+        let wait = match schedule.front() {
+            Some((due, _)) => {
+                let left = due.saturating_duration_since(now);
+                left.saturating_sub(Duration::from_micros(1000))
+            }
+            None => Duration::from_millis(if show { 4 } else { 100 }),
+        };
+        let mut to_present: Option<FrameSource> = None;
+
         if let Some(frame) = capture.next_frame(wait)? {
             last_frame = Some(Instant::now());
             if show {
+                let origin = frame
+                    .origin
+                    .map(|(x, y)| Rect { x, y, w: 0, h: 0 })
+                    .or_else(|| win::frame_bounds(game));
                 let crop = apply_user_crop(
-                    crop_rect(client, win::frame_bounds(game), frame.width, frame.height),
+                    crop_rect(client, origin, frame.width, frame.height),
                     &settings.crop,
                 );
-                renderer.upload(&frame.texture, crop)?;
-                redraw = true;
-                let mut stats = shared.stats.lock().unwrap();
-                stats.src_width = crop.w as u32;
-                stats.src_height = crop.h as u32;
+                renderer.upload(&frame.texture, crop, fg_on)?;
+                drop(frame); // hand the buffer back to the capture pool ASAP
+                {
+                    let mut stats = shared.stats.lock().unwrap();
+                    stats.src_width = crop.w as u32;
+                    stats.src_height = crop.h as u32;
+                }
+
+                if fg_on {
+                    renderer.update_flow(settings.fg_performance)?;
+                    let t_now = Instant::now();
+                    if let Some(prev) = last_real {
+                        let dt = t_now - prev;
+                        if dt < Duration::from_millis(250) {
+                            avg_dt = avg_dt.mul_f32(0.8) + dt.mul_f32(0.2);
+                        }
+                    }
+                    last_real = Some(t_now);
+                    schedule.clear();
+                    if renderer.can_interpolate() {
+                        let steps = match settings.frame_gen.multiplier() {
+                            Some(m) => m,
+                            None => {
+                                let target = if settings.fg_target_fps > 0 {
+                                    settings.fg_target_fps
+                                } else {
+                                    refresh
+                                } as f32;
+                                let base = 1.0 / avg_dt.as_secs_f32().max(1e-4);
+                                (target / base).round().clamp(1.0, 8.0) as u32
+                            }
+                        };
+                        // Spread the generated frames evenly over one game frame, then show
+                        // the real one. (Interpolation needs the next frame, so this is one
+                        // frame behind the game, the same trade-off every frame generator makes.)
+                        let step = avg_dt / steps;
+                        for k in 1..steps {
+                            schedule.push_back((
+                                t_now + step * (k - 1),
+                                FrameSource::Interp(k as f32 / steps as f32),
+                            ));
+                        }
+                        schedule.push_back((t_now + step * (steps - 1), FrameSource::Current));
+                    } else {
+                        to_present = Some(FrameSource::Current);
+                    }
+                } else {
+                    to_present = Some(FrameSource::Current);
+                }
             }
-            drop(frame); // hand the buffer back to the capture pool ASAP
+        }
+        if !show {
+            schedule.clear();
+        }
+
+        // Scheduled frames: spin the last fraction of a millisecond for precise pacing.
+        if let Some(&(due, _)) = schedule.front() {
+            let left = due.saturating_duration_since(Instant::now());
+            if left <= Duration::from_micros(1500) {
+                while Instant::now() < due {
+                    std::hint::spin_loop();
+                }
+            }
+            let now = Instant::now();
+            while let Some(&(due, src)) = schedule.front() {
+                if due > now {
+                    break;
+                }
+                schedule.pop_front();
+                to_present = Some(src); // if several are overdue, only the newest is shown
+            }
         }
 
         let draw_cursor = active && !settings.hide_cursor;
@@ -379,12 +559,12 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
             None
         };
         let cursor_key = cursor_now.as_ref().map(|c| (c.0.x, c.0.y));
-        if show && cursor_key != last_cursor {
-            redraw = true;
+        if to_present.is_none() && show && schedule.is_empty() && cursor_key != last_cursor {
+            to_present = Some(FrameSource::Current);
         }
 
-        if redraw && renderer.has_frame() {
-            let dst = renderer.render(overlay.rtv(), mon.w as u32, mon.h as u32, &settings)?;
+        if let (Some(src), true) = (to_present, renderer.has_frame()) {
+            let dst = renderer.render(overlay.rtv(), mon.w as u32, mon.h as u32, &settings, src)?;
             if let Some(c) = client {
                 scale_x = dst.w as f32 / c.w.max(1) as f32;
             }
@@ -405,7 +585,8 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
                 }
             }
             if settings.draw_fps {
-                renderer.draw_fps(overlay.rtv(), shown_fps);
+                let output = if fg_on { Some(shown_fps.1) } else { None };
+                renderer.draw_fps(overlay.rtv(), shown_fps.0, output);
             }
             overlay.present(settings.sync_mode)?;
             presented += 1;
@@ -422,10 +603,17 @@ fn run(game_raw: i64, shared: &Shared) -> Result<()> {
             let mut stats = shared.stats.lock().unwrap();
             stats.capture_fps = capture.take_arrived() as f32 / secs;
             stats.present_fps = presented as f32 / secs;
-            // The on-screen counter shows the game's real frame rate.
-            shown_fps = stats.capture_fps.round() as u32;
+            // The on-screen counter shows the game's real frame rate (and output with FG).
+            shown_fps = (
+                stats.capture_fps.round() as u32,
+                stats.present_fps.round() as u32,
+            );
             stats.state = if overlay.is_visible() {
                 "scaling"
+            } else if wanted && !receiving && started.elapsed() > Duration::from_secs(2) {
+                "no_frames"
+            } else if wanted {
+                "waiting"
             } else {
                 "paused"
             }

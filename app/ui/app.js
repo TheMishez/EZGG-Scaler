@@ -9,9 +9,9 @@ let running = false;
 
 const TOGGLES = [
   "clip_cursor", "adjust_cursor_speed", "hide_cursor", "scale_cursor",
-  "draw_fps", "hide_when_unfocused",
+  "draw_fps", "hide_when_unfocused", "fg_performance", "hdr", "vrr",
 ];
-const SELECTS = ["scaler", "scale_mode", "fit", "sync_mode"];
+const SELECTS = ["scaler", "scale_mode", "fit", "sync_mode", "frame_gen", "capture_api"];
 const CROP = ["left", "top", "right", "bottom"];
 
 const SCALER_HINTS = {
@@ -23,6 +23,17 @@ const SCALER_HINTS = {
   sharp_bilinear: "Crisp pixel art at any size, without uneven pixel widths.",
   integer: "Perfect pixel art using whole-number scale factors only.",
   nearest: "Blocky pixels at any size.",
+  nis: "NVIDIA Image Scaling: edge-adaptive upscale with its own sharpening (uses the Sharpness slider).",
+  anime4k: "Neural-network upscaler made for anime and cel-shaded art. Heavier on the GPU.",
+  xbr: "Smooths jagged pixel-art edges while keeping them sharp.",
+};
+
+const FG_HINTS = {
+  off: "",
+  x2: "Doubles your frame rate. Adds about one game frame of latency.",
+  x3: "Triples your frame rate. Adds about one game frame of latency.",
+  x4: "Quadruples your frame rate. Adds about one game frame of latency.",
+  adaptive: "Generates as many frames as needed to reach the target. Adds about one game frame of latency.",
 };
 
 const STATE_TEXT = {
@@ -45,6 +56,8 @@ function fillForm(s) {
   TOGGLES.forEach((k) => ($(k).checked = !!s[k]));
   CROP.forEach((k) => ($("crop_" + k).value = (s.crop && s.crop[k]) || 0));
   $("custom_factor").value = s.custom_factor;
+  $("fg_target_fps").value = s.fg_target_fps;
+  $("queue_target").value = s.queue_target;
   $("max_frame_latency").value = s.max_frame_latency;
   $("delay_secs").value = s.delay_secs;
   $("sharpness").value = Math.round(s.sharpness * 100);
@@ -59,6 +72,12 @@ function updateDynamic(s) {
   const custom = s.scale_mode === "custom";
   $("fitRow").style.display = custom || s.scaler === "integer" || s.scaler === "off" ? "none" : "";
   $("factorRow").style.display = custom && s.scaler !== "off" ? "" : "none";
+  $("fgTargetRow").style.display = s.frame_gen === "adaptive" ? "" : "none";
+  $("fgPerfRow").style.display = s.frame_gen === "off" ? "none" : "";
+  $("fgHint").textContent = FG_HINTS[s.frame_gen] || "";
+  $("captureHint").textContent = s.capture_api === "dxgi"
+    ? "Captures the whole monitor. The overlay hides itself from screen recorders in this mode."
+    : "Captures only the game window. Works with every setup.";
 }
 
 const num = (id, min, max, fallback) => {
@@ -73,6 +92,8 @@ function readForm() {
   s.crop = {};
   CROP.forEach((k) => (s.crop[k] = Math.floor(num("crop_" + k, 0, 4000, 0))));
   s.custom_factor = num("custom_factor", 0.25, 10, 2);
+  s.fg_target_fps = Math.floor(num("fg_target_fps", 0, 1000, 0));
+  s.queue_target = Math.floor(num("queue_target", 1, 3, 1));
   s.max_frame_latency = Math.floor(num("max_frame_latency", 1, 16, 1));
   s.delay_secs = Math.floor(num("delay_secs", 0, 30, 0));
   s.sharpness = Number($("sharpness").value) / 100;
@@ -208,7 +229,9 @@ async function pollStatus() {
     $("outFps").textContent = running && s.present_fps ? s.present_fps.toFixed(0) : "–";
     $("srcRes").textContent = running && s.src_width ? `${s.src_width}×${s.src_height}` : "–";
     $("dstRes").textContent = running && s.dst_width ? `${s.dst_width}×${s.dst_height}` : "–";
-    $("gpuLine").textContent = running && s.gpu_name ? `Running on ${s.gpu_name}` : "";
+    $("gpuLine").textContent = running && s.gpu_name
+      ? `Running on ${s.gpu_name} · ${s.capture_api || "WGC"}${s.hdr_active ? " · HDR" : ""}`
+      : "";
 
     const err = $("errorBox");
     err.hidden = !(state === "error" && s.last_error);

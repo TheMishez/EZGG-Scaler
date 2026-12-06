@@ -24,6 +24,47 @@ pub enum ScalerKind {
     Integer,
     /// Nearest neighbour at any scale factor.
     Nearest,
+    /// NVIDIA Image Scaling: edge-adaptive upscale + built-in sharpening.
+    Nis,
+    /// Anime4K CNN x2 (medium): neural-network upscaler for anime / cel-shaded art.
+    Anime4k,
+    /// xBR level 2: smooths jaggies in pixel art while keeping it sharp.
+    Xbr,
+}
+
+/// How frames are grabbed from the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureApi {
+    /// Windows Graphics Capture: captures just the game window.
+    #[default]
+    Wgc,
+    /// DXGI Desktop Duplication: captures the whole monitor (lower overhead on some PCs).
+    Dxgi,
+}
+
+/// Frame generation multiplier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameGen {
+    #[default]
+    Off,
+    X2,
+    X3,
+    X4,
+    /// Generate as many frames as needed to hit `fg_target_fps`.
+    Adaptive,
+}
+
+impl FrameGen {
+    pub fn multiplier(self) -> Option<u32> {
+        match self {
+            FrameGen::X2 => Some(2),
+            FrameGen::X3 => Some(3),
+            FrameGen::X4 => Some(4),
+            _ => None,
+        }
+    }
 }
 
 /// How big the output is.
@@ -87,12 +128,24 @@ pub struct Settings {
     /// 0.0 = off, 1.0 = maximum (FSR RCAS sharpening, applied after any scaler).
     pub sharpness: f32,
 
+    // Frame generation
+    pub frame_gen: FrameGen,
+    /// Adaptive mode target. 0 = the monitor's refresh rate.
+    pub fg_target_fps: u32,
+    /// Cheaper motion estimation (quarter resolution) for weaker GPUs.
+    pub fg_performance: bool,
+
     // Rendering
     pub sync_mode: SyncMode,
     /// 1 = lowest latency. Higher can smooth out stutter on weaker GPUs.
     pub max_frame_latency: u32,
     /// Show an FPS counter in the top-left corner of the overlay.
     pub draw_fps: bool,
+    /// Keep HDR games in HDR (FP16 scRGB pipeline) when the display has HDR on.
+    pub hdr: bool,
+    /// Present as a normal (non-layered) full-screen window so G-Sync / FreeSync and
+    /// true tearing can engage. Experimental: mouse clicks are forwarded to the game.
+    pub vrr: bool,
 
     // Cursor
     /// Keep the mouse locked inside the game window while scaling.
@@ -105,6 +158,9 @@ pub struct Settings {
     pub scale_cursor: bool,
 
     // Capture
+    pub capture_api: CaptureApi,
+    /// Frames the capture may queue (1 = lowest latency).
+    pub queue_target: u32,
     pub crop: Crop,
 
     // GPU & display (apply the next time scaling starts)
@@ -128,13 +184,20 @@ impl Default for Settings {
             custom_factor: 2.0,
             fit: FitMode::AspectRatio,
             sharpness: 0.5,
+            frame_gen: FrameGen::Off,
+            fg_target_fps: 0,
+            fg_performance: false,
             sync_mode: SyncMode::Off,
             max_frame_latency: 1,
             draw_fps: false,
+            hdr: false,
+            vrr: false,
             clip_cursor: true,
             adjust_cursor_speed: false,
             hide_cursor: false,
             scale_cursor: false,
+            capture_api: CaptureApi::Wgc,
+            queue_target: 1,
             crop: Crop::default(),
             output_display: -1,
             gpu: -1,
@@ -159,6 +222,10 @@ pub struct Stats {
     pub capture_fps: f32,
     /// Frames per second EZGG Scaler is presenting.
     pub present_fps: f32,
+    /// Whether the HDR pipeline is active for this session.
+    pub hdr_active: bool,
+    /// Capture API actually in use ("WGC" / "DXGI").
+    pub capture_api: String,
     pub gpu_name: String,
     pub last_error: Option<String>,
 }

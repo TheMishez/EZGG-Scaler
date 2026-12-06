@@ -22,5 +22,5 @@ float4 PS_Easu(VSOut i) : SV_Target
                dstSize.x, dstSize.y);
     AF3 c;
     FsrEasuF(c, OutPixel(i.pos), con0, con1, con2, con3);
-    return float4(saturate(c), 1.0);
+    return float4(OutClamp(c), 1.0);
 }

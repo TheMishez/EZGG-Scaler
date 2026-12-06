@@ -309,3 +309,44 @@ pub fn list_displays() -> Vec<DisplayInfo> {
     }
     list
 }
+
+/// Monitor handle for the display a window is (mostly) on.
+pub fn hmonitor(hwnd: HWND) -> windows::Win32::Graphics::Gdi::HMONITOR {
+    unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }
+}
+
+/// Monitor handle for a screen rectangle (used for a chosen output display).
+pub fn hmonitor_for_rect(r: Rect) -> windows::Win32::Graphics::Gdi::HMONITOR {
+    let rc = r.to_win();
+    unsafe { windows::Win32::Graphics::Gdi::MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST) }
+}
+
+/// Refresh rate (Hz) of a monitor, or 60 if it can't be read.
+pub fn monitor_refresh(mon: windows::Win32::Graphics::Gdi::HMONITOR) -> u32 {
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFOEXW,
+    };
+    unsafe {
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if !GetMonitorInfoW(mon, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
+            return 60;
+        }
+        let mut dm = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if EnumDisplaySettingsW(
+            windows::core::PCWSTR(mi.szDevice.as_ptr()),
+            ENUM_CURRENT_SETTINGS,
+            &mut dm,
+        )
+        .as_bool()
+            && dm.dmDisplayFrequency > 1
+        {
+            dm.dmDisplayFrequency
+        } else {
+            60
+        }
+    }
+}

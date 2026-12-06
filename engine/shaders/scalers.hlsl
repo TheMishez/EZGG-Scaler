@@ -54,7 +54,7 @@ float4 PS_Bicubic(VSOut i) : SV_Target
     r += src.SampleLevel(linearSampler, float2(t0.x,  t3.y),  0).rgb * w0.x  * w3.y;
     r += src.SampleLevel(linearSampler, float2(t12.x, t3.y),  0).rgb * w12.x * w3.y;
     r += src.SampleLevel(linearSampler, float2(t3.x,  t3.y),  0).rgb * w3.x  * w3.y;
-    return float4(saturate(r), 1.0);
+    return float4(OutClamp(r), 1.0);
 }
 
 // Lanczos-3 with anti-ringing (clamped to the 2x2 nearest source pixels).
@@ -110,18 +110,25 @@ float4 PS_Copy(VSOut i) : SV_Target
 // Cursor sprite, drawn with alpha blending into a viewport the size of the cursor.
 float4 PS_Cursor(VSOut i) : SV_Target
 {
-    return src.SampleLevel(pointSampler, i.uv, 0);
+    float4 c = src.SampleLevel(pointSampler, i.uv, 0);
+    return float4(c.rgb * uiScale, c.a);
 }
 
-// FPS counter. srcSize.x = value, srcSize.y = digit count. Box is (4*n+1) x 7 cells.
-static const uint DIGITS[10] = {
-    0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7292, 0x7bef, 0x7bcf
+// FPS counter. srcSize.x = first value, srcSize.y = its digit count; dstOffset is unused
+// here so rcasStops = second value (0 = none) and interpT = its digit count. A '/' glyph
+// separates the two ("base/output" when frame generation is on).
+// Box is (4*n+1) x 7 cells where n = total glyphs.
+static const uint DIGITS[11] = {
+    0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7292, 0x7bef, 0x7bcf, 0x12a4
 };
 
 float4 PS_Fps(VSOut i) : SV_Target
 {
-    uint value = (uint)srcSize.x;
-    uint n = max((uint)srcSize.y, 1u);
+    uint a = (uint)srcSize.x;
+    uint na = max((uint)srcSize.y, 1u);
+    uint b = (uint)rcasStops;
+    uint nb = (uint)interpT;
+    uint n = nb > 0 ? na + 1 + nb : na;
     float2 grid = float2(4.0 * n + 1.0, 7.0);
     int2 cell = int2(floor(i.uv * grid));
     int x = cell.x - 1;
@@ -131,10 +138,25 @@ float4 PS_Fps(VSOut i) : SV_Target
     uint idx = (uint)x / 4;
     uint col = (uint)x % 4;
     if (col == 3) return bg;
-    uint div = 1;
-    [loop] for (uint k = idx + 1; k < n; k++) div *= 10;
-    uint digit = (value / div) % 10;
+    uint glyph;
+    if (idx < na)
+    {
+        uint div = 1;
+        [loop] for (uint k = idx + 1; k < na; k++) div *= 10;
+        glyph = (a / div) % 10;
+    }
+    else if (idx == na)
+    {
+        glyph = 10; // '/'
+    }
+    else
+    {
+        uint j = idx - na - 1;
+        uint div = 1;
+        [loop] for (uint k = j + 1; k < nb; k++) div *= 10;
+        glyph = (b / div) % 10;
+    }
     uint bit = 14 - ((uint)y * 3 + col);
-    bool on = (DIGITS[digit] >> bit) & 1;
-    return on ? float4(0.996, 0.808, 0.071, 1.0) : bg;  // EZGG yellow
+    bool on = (DIGITS[glyph] >> bit) & 1;
+    return on ? float4(float3(0.996, 0.808, 0.071) * uiScale, 1.0) : bg;  // EZGG yellow
 }

@@ -7,7 +7,10 @@ cbuffer Params : register(b0)
     float2 dstSize;    // size of the output viewport in pixels
     float2 dstOffset;  // top-left of the viewport inside the render target
     float  rcasStops;  // FSR RCAS sharpness in stops (0 = max)
-    float  pad0;
+    float  hdrOn;      // 1 = scRGB linear (values above 1.0 are real highlights)
+    float  uiScale;    // brightness multiplier for our own UI (cursor, FPS) in HDR
+    float  interpT;    // frame generation: position between previous (0) and current (1)
+    float2 flowScale;  // frame generation: flow texture -> source pixel scale
 };
 
 Texture2D<float4> src : register(t0);
@@ -27,6 +30,12 @@ VSOut VSMain(uint id : SV_VertexID)
     o.uv  = uv;
     o.pos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
     return o;
+}
+
+// Clamp a colour for output: 0..1 in SDR, only negatives removed in HDR.
+float3 OutClamp(float3 c)
+{
+    return hdrOn > 0.5 ? max(c, 0.0) : saturate(c);
 }
 
 // Integer pixel position inside the current viewport.

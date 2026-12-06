@@ -32,13 +32,18 @@ pub struct Capture {
     pool_size: SizeInt32,
     signal: Signal,
     arrived: Arc<AtomicU32>,
+    format: DirectXPixelFormat,
+    buffers: i32,
 }
 
 pub struct Frame {
-    _frame: Direct3D11CaptureFrame,
+    pub(crate) _frame: Option<Direct3D11CaptureFrame>,
     pub texture: ID3D11Texture2D,
     pub width: u32,
     pub height: u32,
+    /// Screen position of the texture's top-left pixel, when known (DXGI). For WGC
+    /// window capture this is the window's visible frame, looked up by the caller.
+    pub origin: Option<(i32, i32)>,
 }
 
 impl Capture {
@@ -46,7 +51,20 @@ impl Capture {
         GraphicsCaptureSession::IsSupported().unwrap_or(false)
     }
 
-    pub fn new(device: &ID3D11Device, hwnd: HWND, capture_cursor: bool) -> Result<Self> {
+    /// `hdr` captures in FP16 scRGB; `buffers` is the frame pool size (queue target + 1).
+    pub fn new(
+        device: &ID3D11Device,
+        hwnd: HWND,
+        capture_cursor: bool,
+        hdr: bool,
+        buffers: i32,
+    ) -> Result<Self> {
+        let format = if hdr {
+            DirectXPixelFormat::R16G16B16A16Float
+        } else {
+            DirectXPixelFormat::B8G8R8A8UIntNormalized
+        };
+        let buffers = buffers.clamp(1, 4);
         let dxgi: IDXGIDevice = device.cast()?;
         let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? };
         let winrt_device: IDirect3DDevice = inspectable.cast()?;
@@ -55,12 +73,8 @@ impl Capture {
         let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd)? };
         let size = item.Size()?;
 
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-            &winrt_device,
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
-            size,
-        )?;
+        let pool =
+            Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt_device, format, buffers, size)?;
 
         let signal: Signal = Arc::new((Mutex::new(false), Condvar::new()));
         let sig = signal.clone();
@@ -93,6 +107,8 @@ impl Capture {
             pool_size: size,
             signal,
             arrived,
+            format,
+            buffers,
         })
     }
 
@@ -126,22 +142,19 @@ impl Capture {
         if content.Width != self.pool_size.Width || content.Height != self.pool_size.Height {
             // Game window was resized: rebuild the pool at the new size.
             self.pool_size = content;
-            self.pool.Recreate(
-                &self.winrt_device,
-                DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                2,
-                content,
-            )?;
+            self.pool
+                .Recreate(&self.winrt_device, self.format, self.buffers, content)?;
         }
 
         let surface = frame.Surface()?;
         let access: IDirect3DDxgiInterfaceAccess = surface.cast()?;
         let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
         Ok(Some(Frame {
-            _frame: frame,
+            _frame: Some(frame),
             texture,
             width: content.Width.max(0) as u32,
             height: content.Height.max(0) as u32,
+            origin: None,
         }))
     }
 }

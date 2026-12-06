@@ -61,19 +61,32 @@
     <!-- Right: settings, two columns like Lossless Scaling -->
     <section class="settings">
       <div class="settings-col">
-        <div class="card disabled">
-          <h3>Frame Generation <span class="pill soon">Coming in v2</span></h3>
-          <div class="row"><label>Type</label>
-            <select disabled><option>Off</option></select></div>
+        <div class="card">
+          <h3>Frame Generation</h3>
+          <div class="row"><label for="frame_gen">Type</label>
+            <select id="frame_gen">
+              <option value="off">Off</option>
+              <option value="x2">X2</option>
+              <option value="x3">X3</option>
+              <option value="x4">X4</option>
+              <option value="adaptive">Adaptive</option>
+            </select></div>
+          <div class="row" id="fgTargetRow"><label for="fg_target_fps">Target FPS <small>0 = monitor refresh rate</small></label>
+            <input type="number" id="fg_target_fps" min="0" max="1000" /></div>
+          <label class="toggle row" id="fgPerfRow"><span class="t-text">Performance mode<small>Cheaper motion estimation for weaker GPUs</small></span><input type="checkbox" id="fg_performance" /><span class="sw"></span></label>
+          <p class="hint" id="fgHint"></p>
         </div>
 
         <div class="card">
           <h3>Capture</h3>
-          <div class="row"><label>Capture API</label>
-            <select id="captureApi">
+          <div class="row"><label for="capture_api">Capture API</label>
+            <select id="capture_api">
               <option value="wgc">WGC</option>
-              <option disabled>DXGI (soon)</option>
+              <option value="dxgi">DXGI</option>
             </select></div>
+          <p class="hint" id="captureHint"></p>
+          <div class="row"><label for="queue_target">Queue target <small>WGC only. 1 = lowest latency</small></label>
+            <input type="number" id="queue_target" min="1" max="3" /></div>
           <div class="row top"><label>Crop input <small>pixels trimmed from each edge</small></label>
             <div class="crop">
               <input type="number" min="0" id="crop_top" class="c-top" title="Top" />
@@ -106,6 +119,9 @@
               <option value="sharp_bilinear">Sharp Bilinear</option>
               <option value="integer">Integer</option>
               <option value="nearest">Nearest Neighbor</option>
+              <option value="nis">NIS (NVIDIA)</option>
+              <option value="anime4k">Anime4K</option>
+              <option value="xbr">xBR</option>
             </select></div>
           <p class="hint" id="scalerHint"></p>
           <div class="divider"></div>
@@ -138,8 +154,9 @@
           <div class="row"><label for="max_frame_latency">Max frame latency</label>
             <input type="number" id="max_frame_latency" min="1" max="16" /></div>
           <label class="toggle row"><span class="t-text">Draw FPS<small>Game FPS counter in the top-left corner</small></span><input type="checkbox" id="draw_fps" /><span class="sw"></span></label>
-          <label class="toggle row off"><span class="t-text">HDR support <span class="pill soon">soon</span></span><input type="checkbox" disabled /><span class="sw"></span></label>
-          <label class="toggle row off"><span class="t-text">G-Sync / FreeSync support <span class="pill soon">soon</span></span><input type="checkbox" disabled /><span class="sw"></span></label>
+          <label class="toggle row"><span class="t-text">HDR support<small>Keep HDR games in HDR (needs Windows HDR on)</small></span><input type="checkbox" id="hdr" /><span class="sw"></span></label>
+          <label class="toggle row"><span class="t-text">G-Sync / FreeSync support <span class="pill soon">beta</span><small>Lets VRR and real tearing engage. Clicks are passed to the game</small></span><input type="checkbox" id="vrr" /><span class="sw"></span></label>
+          <p class="hint">HDR, G-Sync and capture API changes apply the next time you start scaling.</p>
         </div>
 
         <div class="card">

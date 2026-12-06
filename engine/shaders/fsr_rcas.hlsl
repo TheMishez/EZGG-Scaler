@@ -23,5 +23,5 @@ float4 PS_Rcas(VSOut i) : SV_Target
     FsrRcasCon(con, rcasStops);
     AF1 r, g, b;
     FsrRcasF(r, g, b, OutPixel(i.pos), con);
-    return float4(saturate(AF3(r, g, b)), 1.0);
+    return float4(OutClamp(AF3(r, g, b)), 1.0);
 }
