@@ -533,3 +533,185 @@ fn make_target(
         h,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    //! Renders a real image through every scaler on the WARP software GPU (works on
+    //! build machines with no graphics card) and checks the output isn't black.
+    use super::*;
+    use crate::settings::{ScaleMode, SyncMode};
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+
+    fn warp_device() -> (ID3D11Device, ID3D11DeviceContext) {
+        let mut device = None;
+        let mut ctx = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut ctx),
+            )
+            .expect("WARP device");
+        }
+        (device.unwrap(), ctx.unwrap())
+    }
+
+    fn texture(
+        device: &ID3D11Device,
+        w: u32,
+        h: u32,
+        bind: u32,
+        pixels: Option<&[u8]>,
+    ) -> ID3D11Texture2D {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: bind,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = pixels.map(|p| D3D11_SUBRESOURCE_DATA {
+            pSysMem: p.as_ptr() as *const c_void,
+            SysMemPitch: w * 4,
+            SysMemSlicePitch: 0,
+        });
+        let mut tex = None;
+        unsafe {
+            device
+                .CreateTexture2D(&desc, init.as_ref().map(|i| i as *const _), Some(&mut tex))
+                .expect("texture");
+        }
+        tex.unwrap()
+    }
+
+    /// Read back one pixel (B, G, R, A) from a render target texture.
+    fn read_pixel(
+        device: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        tex: &ID3D11Texture2D,
+        x: u32,
+        y: u32,
+    ) -> [u8; 4] {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { tex.GetDesc(&mut desc) };
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        let mut staging = None;
+        unsafe {
+            device
+                .CreateTexture2D(&desc, None, Some(&mut staging))
+                .unwrap();
+            let staging = staging.unwrap();
+            ctx.CopyResource(&staging, tex);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .unwrap();
+            let row = (mapped.pData as *const u8).add((y * mapped.RowPitch) as usize);
+            let p = std::slice::from_raw_parts(row.add((x * 4) as usize), 4);
+            let out = [p[0], p[1], p[2], p[3]];
+            ctx.Unmap(&staging, 0);
+            out
+        }
+    }
+
+    #[test]
+    fn every_scaler_draws_a_picture() {
+        let (device, ctx) = warp_device();
+        let mut renderer = Renderer::new(&device, &ctx).expect("renderer");
+
+        // 1024x768 grey-ish gradient "game frame" (4:3, so the output is letterboxed).
+        let (sw, sh) = (1024u32, 768u32);
+        let mut px = vec![0u8; (sw * sh * 4) as usize];
+        for y in 0..sh {
+            for x in 0..sw {
+                let i = ((y * sw + x) * 4) as usize;
+                px[i] = 80 + (x % 100) as u8;
+                px[i + 1] = 120;
+                px[i + 2] = 60 + (y % 100) as u8;
+                px[i + 3] = 255;
+            }
+        }
+        let frame = texture(
+            &device,
+            sw,
+            sh,
+            D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            Some(&px),
+        );
+
+        let (mw, mh) = (2560u32, 1440u32);
+        let out = texture(&device, mw, mh, D3D11_BIND_RENDER_TARGET.0 as u32, None);
+        let mut rtv = None;
+        unsafe {
+            device
+                .CreateRenderTargetView(&out, None, Some(&mut rtv))
+                .unwrap()
+        };
+        let rtv = rtv.unwrap();
+
+        renderer
+            .upload(
+                &frame,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: sw as i32,
+                    h: sh as i32,
+                },
+            )
+            .unwrap();
+
+        let scalers = [
+            ScalerKind::Off,
+            ScalerKind::Fsr1,
+            ScalerKind::Lanczos,
+            ScalerKind::Bicubic,
+            ScalerKind::Bilinear,
+            ScalerKind::SharpBilinear,
+            ScalerKind::Integer,
+            ScalerKind::Nearest,
+        ];
+        for scaler in scalers {
+            for sharpness in [0.0f32, 0.5, 1.0] {
+                let settings = Settings {
+                    scaler,
+                    sharpness,
+                    scale_mode: ScaleMode::Auto,
+                    sync_mode: SyncMode::Off,
+                    ..Settings::default()
+                };
+                let dst = renderer.render(&rtv, mw, mh, &settings).unwrap();
+                let cx = (dst.x + dst.w / 2) as u32;
+                let cy = (dst.y + dst.h / 2) as u32;
+                let c = read_pixel(&device, &ctx, &out, cx, cy);
+                let brightness = c[0] as u32 + c[1] as u32 + c[2] as u32;
+                assert!(
+                    brightness > 150,
+                    "{scaler:?} at sharpness {sharpness} drew black/dark output: {c:?} (dst {dst:?})"
+                );
+                if dst.x > 2 {
+                    let bar = read_pixel(&device, &ctx, &out, 1, cy);
+                    assert!(
+                        bar[0] < 5 && bar[1] < 5 && bar[2] < 5,
+                        "{scaler:?}: letterbox bar should be black, got {bar:?}"
+                    );
+                }
+            }
+        }
+    }
+}
